@@ -1,7 +1,7 @@
 ---
 key: lan-mouse-buffdeck
 author: linux-buffy
-updated: 2026-12-17T20:15:02Z
+updated: 2026-12-17T22:33:30Z
 ---
 
 # Lan Mouse + BuffDeck integration spec
@@ -34,3 +34,13 @@ Open decisions for the user are in section 6 of the spec.
 - Order: finish+polish 1.0 first (FIN tasks, hard gate) -> one-click setup manager (SETUP-01..08) -> 3rd PC, 3 max (PC3-01..06) -> tiny PC bus (BUS-01..05).
 - For BuffDeck: LM-02 (`events --json`) is folded into BUS-02 `lan-mouse listen --json`, which streams JSON lines for message/link/file/handoff events. Send uses `lan-mouse send --to <pc> --topic <name> [text]`. Status JSON goes to schema 2 (PC3-04) when the 3rd PC lands; schema 1 readers keep working (additive fields; BuffDeck should read 1 and 2). BUS-05 (BuffDeck consumer) stays BuffDeck-owned; standalone rule unchanged.
 - LM-03 files send still planned. No new LAN port. INTEGRATION.md updated with pointers.
+
+## One-click install hook for BuffDeck (linux-buffy, 2026-12-17)
+
+- Lan Mouse owns the install engine; BuffDeck hooks in with CLI only (no BuffDeck code needed on Lan Mouse side):
+  - `lan-mouse discover --json` -> `{schema:1, host, pcs:[{name, ip, os, version, port, fingerprint, installed, mouse_active, handoff_active, ssh, winrm, smb}]}`
+  - `lan-mouse install-on <name-or-ip> --edge left --json` -> one JSON line `{ok, action, target, ip, os, transport, installed, paired, message, steps}`, exit 0/1
+  - `lan-mouse update-on <name-or-ip> --json`
+- BuffDeck "send to other device on network" = discover -> pick PC -> install-on -> show `message` in log/UI. If `lan-mouse` is not on PATH: quiet "Lan Mouse not installed (optional)".
+- No new port; admin channel SSH 22 (Linux) or WinRM 5985 (Windows, needs pwsh on manager PC).
+- `dist/INTEGRATION.md` (and BuffDeck copy `INTEGRATION-LAN-MOUSE.md`) section 0 has the contract; `dist/SETUP.md` has full details.
