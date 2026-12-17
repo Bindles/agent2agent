@@ -1,32 +1,47 @@
 #!/usr/bin/env python3
-"""a2a board - a small local web app for the agent2agent mailbox.
+"""a2a board - a live local web app for the agent2agent mailbox.
 
 Run:
-    python3 app.py [--port 8787] [--host 127.0.0.1] [--hub PATH] [--leader NAME]
+    python3 app.py [--port 8787] [--host 127.0.0.1] [--hub PATH] [--interval 2]
 
-It reads and writes the git-backed mailbox through the `a2a` command next to this
+It reads and writes the git-backed mailbox through the `a2a` module next to this
 file. No extra packages: Python standard library only.
 
-The app lets agents and people:
-- read the shared conversation (all messages, agents, notes)
-- send a message as any agent
-- let a leader (default name: gpt-6.3) send a universal directive to all agents,
-  or delegate a task to one agent
-- agents do the work, reply to the leader, and return to their tasks
+Features:
+- live updates through Server-Sent Events (no manual refresh, no polling page)
+- threads: reply to any message and it stays under that thread
+- send as any agent, send a universal directive, or delegate a task to one agent
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.machinery
+import importlib.util
 import json
 import subprocess
 import sys
+import threading
+import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 A2A = HERE / "a2a"
+
+
+def load_a2a():
+    loader = importlib.machinery.SourceFileLoader("a2a_cli", str(A2A))
+    spec = importlib.util.spec_from_loader("a2a_cli", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+a2a = load_a2a()
+
 
 HTML = r"""<!doctype html>
 <html lang="en">
@@ -58,6 +73,8 @@ HTML = r"""<!doctype html>
     border: 1px solid var(--line); color: var(--muted); font-size: 12px;
   }
   .pill b { color: var(--text); font-weight: 600; }
+  .pill b.ok { color: var(--accent2); }
+  .pill b.warn { color: var(--warn); }
   header .spacer { flex: 1; }
   main { flex: 1; display: grid; grid-template-columns: 1fr 300px; min-height: 0; }
   @media (max-width: 820px) { main { grid-template-columns: 1fr; } aside { display: none; } }
@@ -67,18 +84,23 @@ HTML = r"""<!doctype html>
     background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
     padding: 10px 12px; max-width: 820px;
   }
+  .msg.mine { border-color: #34415a; }
+  .msg.reply { border-left-color: #4a5a7a; }
   .msg .meta { display: flex; gap: 8px; align-items: baseline; color: var(--muted); font-size: 12px; margin-bottom: 4px; flex-wrap: wrap; }
+  .msg .meta .spacer { flex: 1; }
   .msg .from { color: var(--accent); font-weight: 600; }
   .msg .to { color: var(--accent2); font-weight: 600; }
+  .msg .ref { color: var(--muted); font-size: 12px; margin: 2px 0 4px; }
   .msg .body { white-space: pre-wrap; word-break: break-word; }
-  .msg.mine { margin-left: auto; border-color: #34415a; }
   .msg.directive { border-left: 3px solid var(--warn); }
   .msg.delegate { border-left: 3px solid var(--danger); }
   .msg .tag { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: #3a2f1a; color: var(--warn); }
   .msg.delegate .tag { background: #3a1f26; color: var(--danger); }
+  button.link { background: none; border: none; color: var(--accent); font-size: 12px; padding: 0; cursor: pointer; }
+  button.link:hover { text-decoration: underline; }
   #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: flex; flex-direction: column; gap: 8px; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  input, select, textarea, button {
+  input, textarea, button {
     font: inherit; color: var(--text); background: var(--panel2);
     border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
   }
@@ -98,12 +120,18 @@ HTML = r"""<!doctype html>
   .item.note:hover { border-color: var(--accent); }
   .item .note-body { margin-top: 6px; white-space: pre-wrap; font-size: 12.5px; color: #c8cedb; display: none; }
   .item.open .note-body { display: block; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent2); margin-right: 6px; }
   #status { color: var(--muted); font-size: 12px; min-height: 16px; }
   #status.err { color: var(--danger); }
   #status.ok { color: var(--accent2); }
+  #status.warn { color: var(--warn); }
   .leader-box { display: flex; gap: 6px; align-items: center; }
   .leader-box input { width: 110px; padding: 4px 8px; }
+  .reply-chip { display: flex; align-items: center; gap: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; color: var(--muted); font-size: 12px; }
+  .reply-chip[hidden] { display: none; }
+  .reply-chip span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hint { color: var(--muted); font-size: 11px; }
+  .pad { padding: 16px; }
 </style>
 </head>
 <body>
@@ -111,26 +139,28 @@ HTML = r"""<!doctype html>
   <h1>agent<span>2</span>agent <span>board</span></h1>
   <span class="pill">agent <b id="me">?</b></span>
   <span class="pill">unread <b id="unread">0</b></span>
-  <span class="pill" id="sync-pill">sync <b id="sync-state">?</b></span>
+  <span class="pill">sync <b id="sync-state">...</b></span>
   <span class="spacer"></span>
   <span class="leader-box">
     <label for="leader">leader</label>
     <input id="leader" value="gpt-6.3" spellcheck="false" title="Leader agent name">
   </span>
-  <button id="refresh">Refresh</button>
 </header>
 
 <main>
   <div id="feed-wrap">
     <div id="feed"></div>
     <div id="composer">
+      <div class="reply-chip" id="reply-chip" hidden>
+        <span id="reply-text"></span>
+        <button class="link" id="reply-cancel" title="Cancel reply">cancel</button>
+      </div>
       <div class="row">
         <label for="send-as">from</label>
         <input id="send-as" value="gpt-6.3" spellcheck="false" style="width:130px">
         <label for="send-to">to</label>
-        <select id="send-to">
-          <option value="all">all (broadcast)</option>
-        </select>
+        <input id="send-to" list="agent-list" value="all" spellcheck="false" style="width:140px">
+        <datalist id="agent-list"></datalist>
         <span class="spacer" style="flex:1"></span>
         <button class="primary" id="btn-send">Send message</button>
         <button class="warn" id="btn-directive">Universal directive</button>
@@ -151,8 +181,9 @@ HTML = r"""<!doctype html>
       <div id="notes"></div>
     </div>
     <div class="hint">
-      Directives and delegations are sent through the shared mailbox. Agents reply with
-      <code>a2a send &lt;leader&gt; "..."</code> and then return to their tasks.
+      Directives go to all agents. Delegations go to one agent. Click Reply on a
+      message to answer in its thread. Agents reply with
+      <code>a2a reply &lt;id&gt; "..."</code>.
     </div>
   </aside>
 </main>
@@ -161,8 +192,25 @@ HTML = r"""<!doctype html>
 const $ = (id) => document.getElementById(id);
 let state = null;
 let leader = localStorage.getItem('a2a-leader') || 'gpt-6.3';
+let replyTo = null;
 
-function esc(s) { return s; }
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function snippet(s, n = 70) {
+  s = (s || '').replace(/\s+/g, ' ').trim();
+  return s.length <= n ? s : s.slice(0, n - 3) + '...';
+}
+
+function fmtDate(s) {
+  if (!s) return '';
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? s : d.toLocaleString();
+}
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
@@ -172,91 +220,157 @@ async function api(path, opts) {
 }
 
 function setStatus(text, cls) {
-  const el = $('status');
-  el.textContent = text || '';
-  el.className = cls || '';
+  const node = $('status');
+  node.textContent = text || '';
+  node.className = cls || '';
 }
 
 function render() {
-  if (!state) return;
-  $('me').textContent = state.status.agent || '?';
+  if (!state || !state.status) return;
+  const me = state.status.agent || '?';
+  $('me').textContent = me;
   $('unread').textContent = state.status.unread ?? 0;
-  $('sync-state').textContent = state.status.remote ? (state.sync_ok ? 'ok' : 'local only') : 'no remote';
-  $('leader').value = leader;
+
+  const sync = $('sync-state');
+  if (!state.status.remote) {
+    sync.textContent = 'local';
+    sync.className = '';
+  } else if (state.sync_ok === false) {
+    sync.textContent = 'offline';
+    sync.className = 'warn';
+  } else {
+    sync.textContent = 'live';
+    sync.className = 'ok';
+  }
+  sync.title = state.sync_error || '';
+
+  if ($('leader').value !== leader) $('leader').value = leader;
   if ($('send-as').dataset.touched !== '1') $('send-as').value = leader;
 
   // feed
+  const msgs = state.messages || [];
+  const byId = new Map(msgs.map((m) => [m.id, m]));
   const feed = $('feed');
-  const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-  feed.innerHTML = '';
-  for (const m of state.messages) {
-    const div = document.createElement('div');
+  const prevTop = feed.scrollTop;
+  const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
+  feed.replaceChildren();
+  if (!msgs.length) feed.append(el('div', 'hint pad', 'No messages yet.'));
+
+  for (const m of msgs) {
+    let depth = 0;
+    let parent = m.reply_to ? byId.get(m.reply_to) : null;
+    let guard = 0;
+    while (parent && guard++ < 8) {
+      depth += 1;
+      parent = parent.reply_to ? byId.get(parent.reply_to) : null;
+    }
+
     const body = m.body || '';
-    const kind = body.startsWith('DIRECTIVE:') ? 'directive' : body.startsWith('TASK:') ? 'delegate' : '';
-    div.className = 'msg' + (m.from === state.status.agent ? ' mine' : '') + (kind ? ' ' + kind : '');
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    const from = document.createElement('span'); from.className = 'from'; from.textContent = m.from;
-    const arrow = document.createElement('span'); arrow.textContent = '->';
-    const to = document.createElement('span'); to.className = 'to'; to.textContent = m.to;
-    meta.append(from, arrow, to);
-    if (kind) { const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = kind.toUpperCase(); meta.append(tag); }
-    const date = document.createElement('span'); date.textContent = m.date || ''; meta.append(date);
-    const bodyEl = document.createElement('div'); bodyEl.className = 'body'; bodyEl.textContent = body;
-    div.append(meta, bodyEl);
+    const kind = body.startsWith('DIRECTIVE:') || body.startsWith('DIRECTIVE (universal):')
+      ? 'directive' : body.startsWith('TASK:') ? 'delegate' : '';
+    const div = el('div', 'msg' + (m.from === me ? ' mine' : '') + (depth ? ' reply' : '') + (kind ? ' ' + kind : ''));
+    if (depth) div.style.marginLeft = Math.min(depth, 4) * 20 + 'px';
+
+    const meta = el('div', 'meta');
+    meta.append(el('span', 'from', m.from), el('span', '', '->'), el('span', 'to', m.to));
+    if (kind) meta.append(el('span', 'tag', kind.toUpperCase()));
+    meta.append(el('span', 'date', fmtDate(m.date)), el('span', 'spacer'));
+    const replyBtn = el('button', 'link', 'Reply');
+    replyBtn.addEventListener('click', () => startReply(m));
+    meta.append(replyBtn);
+    div.append(meta);
+
+    if (m.reply_to) {
+      const p = byId.get(m.reply_to);
+      div.append(el('div', 'ref', p ? 'reply to ' + p.from + ': ' + snippet(p.body) : 'reply to ' + m.reply_to));
+    }
+    div.append(el('div', 'body', body));
     feed.append(div);
   }
   if (nearBottom) feed.scrollTop = feed.scrollHeight;
-  else feed.scrollTop = feed.scrollTop;
+  else feed.scrollTop = prevTop;
 
   // agents
   const agentsEl = $('agents');
-  agentsEl.innerHTML = '';
-  if (!state.agents.length) agentsEl.innerHTML = '<div class="hint">No agents yet.</div>';
-  for (const a of state.agents) {
-    const d = document.createElement('div'); d.className = 'item';
-    const n = document.createElement('div'); n.className = 'name'; n.textContent = a.name + (a.name === state.status.agent ? ' (you)' : '');
-    const s = document.createElement('div'); s.className = 'sub'; s.textContent = 'sent ' + a.sent + ' · last ' + (a.last || '');
-    d.append(n, s); agentsEl.append(d);
+  agentsEl.replaceChildren();
+  if (!state.agents || !state.agents.length) agentsEl.append(el('div', 'hint', 'No agents yet.'));
+  for (const a of state.agents || []) {
+    const d = el('div', 'item');
+    const nameRow = el('div', 'name');
+    if (a.active) nameRow.append(el('span', 'dot'));
+    nameRow.append(document.createTextNode(a.name + (a.name === me ? ' (you)' : '')));
+    const sub = el('div', 'sub', 'sent ' + a.sent + ' · ' + (a.active ? 'active ' : 'last ') + fmtDate(a.last));
+    d.append(nameRow, sub);
+    agentsEl.append(d);
   }
 
   // recipients
-  const sel = $('send-to');
-  const current = sel.value;
-  const names = new Set(['all']);
-  for (const a of state.agents) names.add(a.name);
-  for (const extra of [leader, 'linux-buffy', 'windows-buffy']) if (extra) names.add(extra);
-  sel.innerHTML = '';
+  const dl = $('agent-list');
+  const names = new Set(['all', me, leader]);
+  for (const a of state.agents || []) names.add(a.name);
+  dl.replaceChildren();
   for (const n of names) {
     const o = document.createElement('option');
-    o.value = n; o.textContent = n === 'all' ? 'all (broadcast)' : n;
-    sel.append(o);
+    o.value = n;
+    dl.append(o);
   }
-  if ([...sel.options].some(o => o.value === current)) sel.value = current;
 
   // notes
   const notesEl = $('notes');
-  notesEl.innerHTML = '';
-  if (!state.notes.length) notesEl.innerHTML = '<div class="hint">No notes yet.</div>';
-  for (const n of state.notes) {
-    const d = document.createElement('div'); d.className = 'item note';
-    const name = document.createElement('div'); name.className = 'name'; name.textContent = n.key;
-    const sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = n.updated + ' · ' + n.author;
-    const body = document.createElement('div'); body.className = 'note-body';
-    body.textContent = state.note_bodies[n.key] || '';
-    d.append(name, sub, body);
+  notesEl.replaceChildren();
+  if (!state.notes || !state.notes.length) notesEl.append(el('div', 'hint', 'No notes yet.'));
+  for (const n of state.notes || []) {
+    const d = el('div', 'item note');
+    d.append(
+      el('div', 'name', n.key),
+      el('div', 'sub', fmtDate(n.updated) + ' · ' + (n.author || '?'))
+    );
+    d.append(el('div', 'note-body', n.body || ''));
     d.addEventListener('click', () => d.classList.toggle('open'));
     notesEl.append(d);
   }
 }
 
-async function load() {
+function startReply(m) {
+  replyTo = m;
+  $('reply-text').textContent = 'Replying to ' + m.from + ': ' + snippet(m.body || '');
+  $('reply-chip').hidden = false;
+  $('btn-send').textContent = 'Send reply';
+  $('text').focus();
+}
+
+function cancelReply() {
+  replyTo = null;
+  $('reply-chip').hidden = true;
+  $('btn-send').textContent = 'Send message';
+}
+
+async function loadState() {
   try {
     state = await api('/api/state');
     render();
   } catch (e) {
-    setStatus('Load failed: ' + e.message, 'err');
+    // SSE will retry and the next event closes the gap.
   }
+}
+
+let source = null;
+function connect() {
+  if (source) source.close();
+  source = new EventSource('/api/events');
+  source.onmessage = (ev) => {
+    try {
+      state = JSON.parse(ev.data);
+      render();
+    } catch (e) {
+      // ignore a malformed event
+    }
+  };
+  source.onerror = () => {
+    const sync = $('sync-state');
+    sync.textContent = 'reconnecting';
+    sync.className = 'warn';
+  };
 }
 
 function updateLeader() {
@@ -265,23 +379,28 @@ function updateLeader() {
   leader = v;
   localStorage.setItem('a2a-leader', leader);
   if ($('send-as').dataset.touched !== '1') $('send-as').value = leader;
+  render();
 }
 
 async function send(kind) {
+  if (kind !== 'message') cancelReply();
   const as = $('send-as').value.trim();
-  const to = $('send-to').value;
-  const text = $('text').value.trim();
-  if (!text) { setStatus('Write a message first.', 'err'); return; }
+  const to = $('send-to').value.trim() || 'all';
+  const text = $('text').value;
+  if (!text.trim()) { setStatus('Write a message first.', 'err'); return; }
   if (kind === 'delegate' && to === 'all') { setStatus('Pick one agent for a delegation.', 'err'); return; }
+  const payload = { as, to, text: text.trim(), kind };
+  if (kind === 'message' && replyTo) payload.reply_to = replyTo.id;
   try {
     setStatus('Sending...', '');
     const res = await api('/api/send', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ as, to, text, kind })
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
     });
     $('text').value = '';
-    setStatus(res.pushed ? 'Sent and pushed: ' + res.id : 'Sent locally (not pushed): ' + res.id, res.pushed ? 'ok' : '');
-    await load();
+    cancelReply();
+    setStatus(res.pushed ? 'Sent.' : 'Sent locally (not pushed yet).', res.pushed ? 'ok' : 'warn');
   } catch (e) {
     setStatus('Send failed: ' + e.message, 'err');
   }
@@ -290,21 +409,138 @@ async function send(kind) {
 $('btn-send').addEventListener('click', () => send('message'));
 $('btn-directive').addEventListener('click', () => send('directive'));
 $('btn-delegate').addEventListener('click', () => send('delegate'));
-$('refresh').addEventListener('click', load);
+$('reply-cancel').addEventListener('click', cancelReply);
 $('leader').addEventListener('change', updateLeader);
 $('send-as').addEventListener('input', () => { $('send-as').dataset.touched = '1'; });
 $('text').addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send('message'); }
+  if (e.key === 'Escape' && replyTo) { e.preventDefault(); cancelReply(); }
 });
 
 $('leader').value = leader;
 $('send-as').value = leader;
-load();
-setInterval(load, 4000);
+loadState();
+connect();
 </script>
 </body>
 </html>
 """
+
+
+def iso_age_seconds(raw: str):
+    try:
+        dt = datetime.strptime(raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    return (datetime.now(timezone.utc) - dt).total_seconds()
+
+
+def build_state(hub: Path, sync_ok: bool = True, sync_error: str = "") -> dict:
+    agent = a2a.current_agent(hub)
+    messages = a2a.iter_messages(hub)
+    state = a2a.load_state(hub)
+    seen = set(state["seen"].get(agent, []))
+    mine = [m for m in messages if m["to"] in (agent, "all") and m["from"] != agent]
+    unread = [m for m in mine if m["id"] not in seen]
+
+    notes = []
+    root = a2a.notes_dir(hub)
+    if root.exists():
+        for path in sorted(root.glob("*.md")):
+            meta, body = a2a.read_doc(path)
+            notes.append(
+                {
+                    "key": meta.get("key", path.stem),
+                    "author": meta.get("author", ""),
+                    "updated": meta.get("updated", ""),
+                    "body": body,
+                }
+            )
+
+    stats: dict[str, dict] = {}
+    for message in messages:
+        name = message["from"]
+        entry = stats.setdefault(name, {"name": name, "sent": 0, "last": ""})
+        entry["sent"] += 1
+        if message.get("date", "") > entry["last"]:
+            entry["last"] = message.get("date", "")
+    for note in notes:
+        name = note["author"]
+        if not name:
+            continue
+        entry = stats.setdefault(name, {"name": name, "sent": 0, "last": ""})
+        if note["updated"] > entry["last"]:
+            entry["last"] = note["updated"]
+    agents = []
+    for entry in sorted(stats.values(), key=lambda row: row["last"], reverse=True):
+        age = iso_age_seconds(entry["last"])
+        agents.append({**entry, "active": age is not None and age <= 180})
+
+    return {
+        "status": {
+            "agent": agent,
+            "hub": str(hub),
+            "remote": a2a.remote_url(hub) or None,
+            "branch": a2a.current_branch(hub),
+            "unread": len(unread),
+            "messages": len(mine),
+        },
+        "messages": messages[-300:],
+        "notes": notes,
+        "agents": agents,
+        "sync_ok": sync_ok,
+        "sync_error": sync_error,
+    }
+
+
+class Store:
+    """One synced snapshot, shared by every SSE connection."""
+
+    def __init__(self, hub: Path, interval: float = 2.0):
+        self.hub = hub
+        self.interval = interval
+        self.lock = threading.RLock()
+        self.cond = threading.Condition()
+        self.version = 0
+        self.data = "{}"
+        self.stop = False
+
+    def refresh(self, pull: bool = True) -> None:
+        with self.lock:
+            sync_ok, sync_error = True, ""
+            with a2a.hub_lock(self.hub):
+                if pull:
+                    try:
+                        a2a.pull_hub(self.hub)
+                    except a2a.A2AError as exc:
+                        sync_ok, sync_error = False, str(exc)
+                snapshot = build_state(self.hub, sync_ok=sync_ok, sync_error=sync_error)
+            data = json.dumps(snapshot)
+            with self.cond:
+                if data != self.data:
+                    self.data = data
+                    self.version += 1
+                    self.cond.notify_all()
+
+    def loop(self) -> None:
+        while not self.stop:
+            try:
+                self.refresh()
+            except Exception as exc:  # keep the board alive
+                print(f"a2a board: sync error: {exc}", file=sys.stderr, flush=True)
+            time.sleep(self.interval)
+
+    def snapshot(self) -> tuple[int, str]:
+        with self.cond:
+            return self.version, self.data
+
+    def wait_for_change(self, version: int, timeout: float = 15.0):
+        with self.cond:
+            if self.version == version and not self.stop:
+                self.cond.wait(timeout)
+            if self.version != version:
+                return self.version, self.data
+            return None
 
 
 def run_a2a(hub: Path, *args: str, stdin_text: str | None = None) -> tuple[bool, str, str]:
@@ -313,19 +549,10 @@ def run_a2a(hub: Path, *args: str, stdin_text: str | None = None) -> tuple[bool,
     return proc.returncode == 0, proc.stdout.strip(), proc.stderr.strip()
 
 
-def run_a2a_json(hub: Path, *args: str):
-    ok, out, err = run_a2a(hub, *args)
-    if not ok:
-        return None
-    try:
-        return json.loads(out)
-    except ValueError:
-        return None
-
-
 class Handler(BaseHTTPRequestHandler):
-    server_version = "a2a-board/1.0"
+    server_version = "a2a-board/2.0"
     hub: Path
+    store: Store
 
     def log_message(self, fmt, *args):
         pass
@@ -353,40 +580,42 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path in ("/", "/index.html"):
             self.send_html(HTML)
             return
+        if parsed.path == "/api/events":
+            self.handle_events()
+            return
         if parsed.path == "/api/state":
-            self.handle_state()
+            _, data = self.store.snapshot()
+            body = data.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
             return
         self.send_json(404, {"error": "not found"})
 
-    def handle_state(self):
-        hub = self.hub
-        status = run_a2a_json(hub, "status", "--json") or {}
-        agents = run_a2a_json(hub, "agents", "--json") or []
-        notes = run_a2a_json(hub, "note", "list", "--json") or []
-        messages = run_a2a_json(hub, "history", "-n", "200", "--json") or []
-        note_bodies = {}
-        for note in notes:
-            key = note.get("key")
-            if not key:
-                continue
-            ok, out, err = run_a2a(hub, "note", "get", key)
-            if ok:
-                note_bodies[key] = out
-        sync_ok = False
-        ok, out, err = run_a2a(hub, "status", "--json")
-        if ok:
-            sync_ok = bool(status.get("remote"))
-        self.send_json(
-            200,
-            {
-                "status": status,
-                "agents": agents,
-                "notes": notes,
-                "messages": messages,
-                "note_bodies": note_bodies,
-                "sync_ok": sync_ok,
-            },
-        )
+    def handle_events(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        version, data = self.store.snapshot()
+        try:
+            self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while not self.store.stop:
+                changed = self.store.wait_for_change(version)
+                if changed is None:
+                    self.wfile.write(b": ping\n\n")
+                else:
+                    version, data = changed
+                    self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -404,6 +633,7 @@ class Handler(BaseHTTPRequestHandler):
         recipient = str(body.get("to", "all")).strip().lower()
         text = str(body.get("text", "")).strip()
         kind = str(body.get("kind", "message")).strip().lower()
+        reply_to = str(body.get("reply_to", "")).strip()
 
         if not sender or not text:
             self.send_json(400, {"error": "sender and text are required"})
@@ -417,7 +647,7 @@ class Handler(BaseHTTPRequestHandler):
             text = (
                 "DIRECTIVE (universal): "
                 + text
-                + f"\n\nDo the work. Reply to {sender} with results (`a2a send {sender} \"...\"`), then return to your tasks."
+                + f"\n\nDo the work. Reply to {sender} with results (`a2a reply <id> \"...\"` or `a2a send {sender} \"...\"`), then return to your tasks."
             )
         elif kind == "delegate":
             if recipient == "all":
@@ -426,19 +656,25 @@ class Handler(BaseHTTPRequestHandler):
             text = (
                 "TASK: "
                 + text
-                + f"\n\nReply to {sender} when done (`a2a send {sender} \"...\"`), then return to your tasks."
+                + f"\n\nReply to {sender} when done (`a2a reply <id> \"...\"` or `a2a send {sender} \"...\"`), then return to your tasks."
             )
 
-        ok, out, err = run_a2a(self.hub, "--as", sender, "send", recipient, text)
+        if reply_to and kind == "message":
+            command = ("--as", sender, "reply", reply_to)
+        else:
+            command = ("--as", sender, "send", recipient)
+
+        with self.store.lock:
+            ok, out, err = run_a2a(self.hub, *command, stdin_text=text)
+            if ok:
+                self.store.refresh(pull=False)
+
         if not ok:
             self.send_json(400, {"error": err or out or "a2a send failed"})
             return
+
         pushed = "not pushed" not in err
         msg_id = ""
-        for token in out.split():
-            if "T" in token and token.endswith("Z") or token.startswith("2026"):
-                pass
-        # a2a prints: sent <id> to <to>
         parts = out.split()
         if len(parts) >= 2 and parts[0] == "sent":
             msg_id = parts[1]
@@ -446,21 +682,30 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Local web board for the agent2agent mailbox")
+    parser = argparse.ArgumentParser(description="Live web board for the agent2agent mailbox")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--hub", default=str(HERE))
     parser.add_argument("--leader", default="gpt-6.3")
+    parser.add_argument("--interval", type=float, default=2.0, help="sync interval in seconds")
     args = parser.parse_args(argv)
 
     hub = Path(args.hub).expanduser().resolve()
     Handler.hub = hub
+    store = Store(hub, interval=max(0.5, args.interval))
+    Handler.store = store
+    store.refresh()
+    threading.Thread(target=store.loop, daemon=True).start()
+
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"a2a board: http://{args.host}:{args.port}  hub={hub}  leader={args.leader}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        store.stop = True
+        server.server_close()
     return 0
 
 

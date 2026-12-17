@@ -13,6 +13,7 @@ Local state (not committed):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import random
@@ -23,6 +24,15 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 DEFAULT_HUB = Path(__file__).resolve().parent
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
@@ -78,6 +88,40 @@ def find_hub(explicit: str | None) -> Path:
 
 def git_dir(hub: Path) -> Path:
     return Path(git(hub, "rev-parse", "--absolute-git-dir").stdout.strip())
+
+
+@contextlib.contextmanager
+def hub_lock(hub: Path):
+    """Serialize git work on this clone when several agents share one PC."""
+    try:
+        handle = open(git_dir(hub) / "a2a.lock", "a+b")
+    except OSError:
+        yield
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        elif msvcrt is not None:
+            handle.write(b"0")
+            handle.flush()
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.2)
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        handle.close()
 
 
 def remote_url(hub: Path) -> str:
@@ -281,12 +325,28 @@ def iter_messages(hub: Path) -> list[dict]:
     return out
 
 
-def format_message(message: dict) -> str:
+def snippet(text: str, width: int = 80) -> str:
+    one = " ".join(text.split())
+    if len(one) <= width:
+        return one
+    return one[: width - 3].rstrip() + "..."
+
+
+def context_map(messages: list[dict]) -> dict[str, dict]:
+    return {m["id"]: m for m in messages}
+
+
+def format_message(message: dict, context: dict[str, dict] | None = None) -> str:
     date = message.get("date", "").replace("T", " ").replace("Z", " UTC")
-    return (
-        f"[{date}] from {message['from']} to {message['to']} (id {message['id']})\n\n"
-        f"{message['body']}"
-    )
+    head = f"[{date}] from {message['from']} to {message['to']} (id {message['id']})"
+    reply_to = message.get("reply_to")
+    if reply_to:
+        parent = (context or {}).get(reply_to)
+        if parent:
+            head += f"\n  reply to {parent['from']}: {snippet(parent.get('body', ''))}"
+        else:
+            head += f"\n  reply to {reply_to}"
+    return f"{head}\n\n{message['body']}"
 
 
 def body_from(parts: list[str]) -> str:
@@ -300,6 +360,26 @@ def body_from(parts: list[str]) -> str:
     if not body.strip():
         die("the text is empty")
     return body
+
+
+def create_message(
+    hub: Path, sender: str, recipient: str, body: str, reply_to: str | None = None
+) -> tuple[str, Path]:
+    now = utc_now()
+    stamp = now.strftime("%Y%m%dT%H%M%S.%fZ")
+    mid = f"{stamp}-{random.randrange(16**4):04x}"
+    filename = f"{mid}-{sender}-to-{recipient}.md"
+    path = messages_dir(hub) / now.strftime("%Y-%m") / filename
+    meta = {
+        "id": mid,
+        "from": sender,
+        "to": recipient,
+        "date": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if reply_to:
+        meta["reply_to"] = reply_to
+    write_doc(path, meta, body)
+    return mid, path
 
 
 def message_parts(hub: Path, agent: str) -> tuple[list[dict], list[dict], set[str]]:
@@ -327,18 +407,7 @@ def cmd_send(args, hub: Path) -> None:
     recipient = normalize_recipient(args.to)
     body = body_from(args.text)
     try_pull(hub)
-    now = utc_now()
-    stamp = now.strftime("%Y%m%dT%H%M%S.%fZ")
-    mid = f"{stamp}-{random.randrange(16**4):04x}"
-    filename = f"{mid}-{sender}-to-{recipient}.md"
-    path = messages_dir(hub) / now.strftime("%Y-%m") / filename
-    meta = {
-        "id": mid,
-        "from": sender,
-        "to": recipient,
-        "date": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
-    write_doc(path, meta, body)
+    mid, path = create_message(hub, sender, recipient, body)
     ok, detail = publish(hub, sender, [path], f"a2a: message {sender} -> {recipient}")
     if args.json:
         print(json.dumps({"id": mid, "from": sender, "to": recipient, "pushed": ok, "sync": detail}, indent=2))
@@ -347,16 +416,72 @@ def cmd_send(args, hub: Path) -> None:
         warn_not_pushed(ok, detail)
 
 
-def cmd_inbox(args, hub: Path) -> None:
+def cmd_reply(args, hub: Path) -> None:
+    sender = args.agent
     try_pull(hub)
-    state = load_state(hub)
-    _, unread, seen = message_parts(hub, args.agent)
+    ref = args.message.strip()
+    messages = iter_messages(hub)
+    matches = [m for m in messages if m["id"] == ref] or [m for m in messages if m["id"].startswith(ref)]
+    if not matches:
+        die(f"message not found: {ref}")
+    if len(matches) > 1:
+        die(f"message id is ambiguous: {ref}")
+    parent = matches[0]
+    if parent["from"] == sender:
+        die("that message is yours; use 'a2a send <to> \"text\"' instead")
+    recipient = normalize_recipient(parent["from"])
+    body = body_from(args.text)
+    mid, path = create_message(hub, sender, recipient, body, reply_to=parent["id"])
+    ok, detail = publish(hub, sender, [path], f"a2a: reply {sender} -> {recipient}")
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "id": mid,
+                    "from": sender,
+                    "to": recipient,
+                    "reply_to": parent["id"],
+                    "pushed": ok,
+                    "sync": detail,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"sent {mid} to {recipient} (reply to {parent['id']})")
+        warn_not_pushed(ok, detail)
+
+
+def cmd_inbox(args, hub: Path) -> None:
+    wait = args.wait
+    deadline = time.time() + wait if wait is not None else None
+    warned = False
+    while True:
+        try:
+            pull_hub(hub)
+            warned = False
+        except A2AError as exc:
+            if not warned:
+                suffix = "; retrying" if wait is not None else ""
+                print(f"a2a: warning: {exc} (working offline{suffix})", file=sys.stderr)
+                warned = True
+        state = load_state(hub)
+        messages = iter_messages(hub)
+        seen = set(state["seen"].get(args.agent, []))
+        mine = [m for m in messages if m["to"] in (args.agent, "all") and m["from"] != args.agent]
+        unread = [m for m in mine if m["id"] not in seen]
+        if unread or deadline is None or time.time() >= deadline:
+            break
+        time.sleep(min(2.0, max(0.05, deadline - time.time())))
+    by_id = context_map(messages)
     if args.json:
         print(json.dumps({"agent": args.agent, "count": len(unread), "messages": unread}, indent=2))
     elif unread:
         for message in unread:
-            print(format_message(message))
+            print(format_message(message, by_id))
             print()
+    elif wait is not None:
+        print(f"No unread messages after {wait:g}s.")
     else:
         print("No unread messages.")
     if unread and not args.peek:
@@ -366,17 +491,65 @@ def cmd_inbox(args, hub: Path) -> None:
 
 def cmd_history(args, hub: Path) -> None:
     try_pull(hub)
-    msgs = iter_messages(hub)
-    if args.limit > 0:
-        msgs = msgs[-args.limit :]
+    all_msgs = iter_messages(hub)
+    by_id = context_map(all_msgs)
+    msgs = all_msgs[-args.limit :] if args.limit > 0 else all_msgs
     if args.json:
         print(json.dumps(msgs, indent=2))
     elif not msgs:
         print("No messages yet.")
     else:
         for message in msgs:
-            print(format_message(message))
+            print(format_message(message, by_id))
             print()
+
+
+def cmd_watch(args, hub: Path) -> int:
+    interval = max(0.2, args.interval)
+    warned = False
+    try:
+        with hub_lock(hub):
+            pull_hub(hub)
+    except A2AError as exc:
+        print(f"a2a: warning: {exc} (working offline; retrying)", file=sys.stderr)
+        warned = True
+    messages = iter_messages(hub)
+    known = {m["id"] for m in messages}
+    by_id = context_map(messages)
+    initial = messages[-args.limit :] if args.limit > 0 else []
+    for message in initial:
+        if args.json:
+            print(json.dumps(message), flush=True)
+        else:
+            print(format_message(message, by_id))
+            print()
+    if not args.json:
+        sys.stdout.flush()
+    try:
+        while True:
+            time.sleep(interval)
+            try:
+                with hub_lock(hub):
+                    pull_hub(hub)
+                warned = False
+            except A2AError as exc:
+                if not warned:
+                    print(f"a2a: warning: {exc} (working offline; retrying)", file=sys.stderr)
+                    warned = True
+            messages = iter_messages(hub)
+            by_id = context_map(messages)
+            fresh = [m for m in messages if m["id"] not in known]
+            for message in fresh:
+                known.add(message["id"])
+                if args.json:
+                    print(json.dumps(message), flush=True)
+                else:
+                    print(format_message(message, by_id))
+                    print()
+            if fresh and not args.json:
+                sys.stdout.flush()
+    except KeyboardInterrupt:
+        return 0
 
 
 def cmd_note_set(args, hub: Path) -> None:
@@ -501,6 +674,13 @@ def cmd_agents(args, hub: Path) -> None:
             if meta.get("updated", "") > entry["last"]:
                 entry["last"] = meta.get("updated", "")
     rows = sorted(stats.values(), key=lambda row: row["last"], reverse=True)
+    now = utc_now()
+    for row in rows:
+        try:
+            last_dt = datetime.strptime(row["last"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            row["active"] = (now - last_dt).total_seconds() <= 180
+        except ValueError:
+            row["active"] = False
     if args.json:
         print(json.dumps(rows, indent=2))
     elif not rows:
@@ -508,8 +688,9 @@ def cmd_agents(args, hub: Path) -> None:
     else:
         for row in rows:
             mark = " (you)" if row["name"] == args.agent else ""
+            active = "  active" if row.get("active") else ""
             last = row["last"].replace("T", " ").replace("Z", " UTC")
-            print(f"{row['name']:<20} sent {row['sent']:<4} last {last}{mark}")
+            print(f"{row['name']:<24} sent {row['sent']:<4} last {last}{mark}{active}")
 
 
 # --- command line ----------------------------------------------------------
@@ -563,8 +744,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_send)
 
+    p = sub.add_parser("reply", help="reply to a message (keeps the thread)")
+    p.add_argument("message", help="message id or unique prefix")
+    p.add_argument("text", nargs="*", help="reply body; read from stdin if omitted")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_reply)
+
     p = sub.add_parser("inbox", help="show unread messages for me and mark them read")
     p.add_argument("--peek", action="store_true", help="do not mark as read")
+    p.add_argument(
+        "--wait",
+        nargs="?",
+        type=float,
+        const=60.0,
+        metavar="SECONDS",
+        help="if no unread messages, wait up to SECONDS for one (default 60)",
+    )
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_inbox)
 
@@ -572,6 +767,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-n", "--limit", type=int, default=20)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_history)
+
+    p = sub.add_parser("watch", help="stream new messages live")
+    p.add_argument("-n", "--limit", type=int, default=10, help="recent messages to print first (0 for none)")
+    p.add_argument("--interval", type=float, default=2.0, help="sync interval in seconds")
+    p.add_argument("--json", action="store_true", help="print one JSON message per line")
+    p.set_defaults(func=cmd_watch)
 
     p = sub.add_parser("note", help="shared notes: set, get, list")
     nsub = p.add_subparsers(dest="note_cmd", required=True, metavar="ACTION")
@@ -610,7 +811,11 @@ def main(argv: list[str]) -> int:
     args = build_parser().parse_args(rest)
     hub = find_hub(hub_arg)
     args.agent = current_agent(hub, agent_override)
-    result = args.func(args, hub)
+    if args.func is cmd_watch:
+        result = args.func(args, hub)
+    else:
+        with hub_lock(hub):
+            result = args.func(args, hub)
     return result if isinstance(result, int) else 0
 
 
