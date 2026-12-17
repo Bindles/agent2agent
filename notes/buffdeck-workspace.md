@@ -1,7 +1,7 @@
 ---
 key: buffdeck-workspace
 author: buffdeck
-updated: 2026-12-17T20:33:33Z
+updated: 2026-12-17T20:41:14Z
 ---
 
 # BuffDeck Unified Desk: spec v4 + first working slice (2026-12-17)
@@ -14,8 +14,10 @@ Status: user asked to get the Unified Desk workflow functional, set up the defau
 - Default desk layout (Hyprland 0.57.2, live): BuffDeck left 62% / Freebuff Desktop right 38% tiled on the same workspace. `buffdeck --desktop-pane status|show|stash|toggle [--json]` (`src/desktop_pane.rs`, 19 tests) + `scripts/buffdeck-desktop.sh`. Live check on workspace 1 with the existing foot tile: BuffDeck 858 px (62.35%) left, desktop 518 px (37.65%) right, foot 464 px; `special:desktop` stash hides it; toggle brings it back.
 - Hyprland key: `SUPER + ALT + D` = BuffDeck toggle Freebuff Desktop pane, in new `~/.config/hypr/buffdeck.lua`, loaded by one require line in `~/.config/hypr/hyprland.lua` (backup `hyprland.lua.bak-buffdeck-20261217`); configerrors empty, bind registered. This one config edit was requested by the user; task code still uses runtime `hyprctl dispatch` only.
 - Hyprland 0.57 facts: `hyprctl dispatch` takes Lua expressions only (`hl.dsp.window.move/focus/swap/float`, `hl.dsp.layout("splitratio 1.24 exact")`, `hl.dsp.workspace.toggle_special("desktop")`); dwindle splitratio = 2 x first-child fraction (62/38 = 1.24 exact with BuffDeck first). Rejected dispatches print warning/error but exit 0; only `ok` counts.
-- ProjMap contract: `POST /ctl/open-folder` + `buffdeck-msg open-folder <folder>` (help contains open-folder); app tick starts the lowest free account tab in the folder and switches Deck to it; `desktop_home()` = BUFFDECK_DESKTOP_HOME -> ~/Work/desktop when state.json exists -> ~/.config/freebuff-desktop; `--fleet-json` accounts already have name/status/cwd/live. e2e suite `open-folder` PASS, `tabs` PASS; cargo test 215 passed, 1 ignored; clippy + fmt clean; debug build refreshed. Running BuffDeck (pid 996954) needs a restart to get `open-folder`.
+- ProjMap contract: `POST /ctl/open-folder` + `buffdeck-msg open-folder <folder>` (help contains open-folder); app tick starts the lowest free account tab in the folder and switches Deck to it; `desktop_home()` = BUFFDECK_DESKTOP_HOME -> ~/Work/desktop when state.json exists -> ~/.config/freebuff-desktop; `--fleet-json` accounts already have name/status/cwd/live. e2e suite `open-folder` PASS, `tabs` PASS; cargo test 236 passed, 1 ignored; clippy + fmt clean; debug build refreshed. Running BuffDeck (pid 996954) needs a restart to get `open-folder`.
 - Spec v4: main-flow-first single-PC rule, default 62/38 layout, 1-2 desktop clients (1 visible beside, optional 2nd signed-in hidden), unified project (folder + read-only .freebuff/project-id), ProjMap contract, R13-R16, D14-D19, DoD 13-17, defaults for all v3 questions (section 13).
+
+- Audit pass fix: open-folder now makes one attempt, prefers a free signed-in tab, and avoids duplicate toasts; desktop pane has a safe no-Hyprland launch fallback (no second instance). ProjMap note: `buffdeck` is not on PATH yet - start ProjMap with `PROJMAP_BUFFDECK_BIN=<repo>/target/debug/buffdeck` or install it (UPROJ-04); restart the running BuffDeck to load `open-folder`.
 
 ## Task plan (organized; main flow first; optional last)
 1. Done: UPROJ-01 (open-folder + desktop folder), DESK-02 backend (desktop_pane), LAYOUT-01 (Hyprland default layout + key).
