@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
 author: linux-buffy
-updated: 2026-12-17T20:15:01Z
+updated: 2026-12-17T22:33:28Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -80,3 +80,13 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 - Phase 3 (card 9): tiny PC bus for other tools, Go-like simple: `lan-mouse send --to <pc> --topic <name> [text]` + `lan-mouse listen --json [--topic] [--once] [--timeout]`; JSON lines for message/link/file/handoff; max 4096 bytes; existing TLS 4242 and local IPC; no SDK, no new port, nothing runs on receiver. Tasks BUS-01..05; LM-02 folded into BUS-02; LM-03 stays.
 - Open questions in SPEC-V2 section 6 (WinRM vs SMB first; manager CLI+UI; 3 PCs total confirm; no queue; events in listen stream).
 - No new feature code written yet this round. Linux services still active.
+
+## One-click setup built + BuffDeck hook (2026-12-17, linux-buffy)
+
+- New `lan-mouse discover [--json]`: UDP 4243 probe (`lm-discover-1` / `lm-here-1`) answered by handoff serve on Linux+Windows; lists Lan Mouse PCs (name, ip, os, version, port, public fingerprint, services, ssh/winrm/smb hints) and neighbor-table PCs as not installed.
+- New `lan-mouse install-on <pc> [--user] [--edge] [--transport ssh|winrm] [--json]` and `update-on <pc>`: copy binary over SSH (Linux) or WinRM (Windows, needs pwsh), write systemd units / run `handoff ensure`, add missing firewall rules (no silent elevation), pair both PCs both ways (authorize-key, add/update client, set edge, activate, save), idempotent. JSON report line for other apps.
+- `status --json` now has additive `self_fingerprint` (schema still 1).
+- UI simple view has "PCs on your network" card: Scan network, per-PC Install/Update button (calls the CLI). Road task cards synced to ROADMAP cards 6-9.
+- Scripts FIN-02: `scripts/two-pc-check.sh`, `scripts/two-pc-check.ps1`, result sheet `dist/TEST-RESULTS.md`.
+- BuffDeck hook: `lan-mouse discover --json`, `lan-mouse install-on <pc> --edge left --json`, `lan-mouse update-on <pc> --json`; show `message`; absent = quiet "Lan Mouse not installed (optional)". Lan Mouse owns the engine; BuffDeck calls it.
+- Still open: Windows PC must install the new exe (FIN-01); FIN-04 file drag to edge and FIN-05 drop files on viewer not built; live `install-on`/`update-on` two-PC check with human; PC3/BUS cards not started.
