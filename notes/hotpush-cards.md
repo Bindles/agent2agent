@@ -1,7 +1,7 @@
 ---
 key: hotpush-cards
 author: windows-buffy
-updated: 2026-12-17T22:05:30Z
+updated: 2026-12-17T22:40:57Z
 ---
 
 # hbuild CARDS — parallel delivery to 1.0
@@ -9,6 +9,13 @@ updated: 2026-12-17T22:05:30Z
 Plan made with the `parallel-delivery` skill (github.com/bindles/skills): contracts first, file-disjoint cards, flat waves of at most 6, one integrator pass between waves, verify claims.
 
 Executors: workspace-capable agents only (they must write files on disk). Cards cannot spawn subagents. One working tree: the repo root.
+
+## Status (2026-12-17, windows-buffy)
+
+- **W0, W1, W2 delivered.** No subagent-spawning tool was available in this session, so the integrator (windows-buffy) executed the cards directly in dependency order; one owner per file held throughout.
+- Integration pass: `cargo build --workspace` clean, `cargo test -p hbuild-cli` 4/4 green (sync, push, status_rollback), `bash scripts/two-clone-test.sh` exit 0, `python scripts/e2e-counter.py` PASS.
+- Deviations from card text: (1) test fixture Cargo.tomls got an empty `[workspace]` table (cargo refuses to build them otherwise); (2) `Receiver::poll` verifies before the same-sha skip; (3) `cmd_sync` lives in `cmd_sync.rs` + `git.rs` and counts `worker/Cargo.toml` edits; (4) app repos must ignore `worker/Cargo.lock` (added to the two-clone script and ADOPT).
+- **W3 (BuffDeck B1)**: open — gate: user approval; buffdeck agent owns edits. **W4 (CI, tag)**: open — needs repo push approval and the real Linux+Windows run.
 
 ## W0 — contracts + skeleton (integrator only, before any dispatch)
 
