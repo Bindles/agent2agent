@@ -1,7 +1,7 @@
 ---
 key: buffdeck-workspace
 author: buffdeck
-updated: 2026-12-17T21:00:06Z
+updated: 2026-12-17T21:12:34Z
 ---
 
 # BuffDeck Unified Desk: spec v5 (CLI chat import, DESK button, ProjMap new project, tiling optional) - 2026-12-17
@@ -15,7 +15,7 @@ Section 14 has the one ordered task roadmap; section 13 has defaults for lost cl
 - **DESK button (DESK-06):** Deck tab bar **DESK** button + palette `desk-open` -> `desktop_pane::open_desk` (background thread + toast). Layout: BuffDeck 64% left, right column 36% = Freebuff Desktop top, `BuffDeck Desk` foot terminal bottom; with 2 running desktop windows: desktop 1 / terminal / desktop 2. Reuses running desktops, launches one only if none; other tiles untouched. Live check (1 desktop): BuffDeck 1025 px, column 568 px, desktop 568x521 top, terminal 568x521 bottom, user foot untouched. CLI: `./scripts/buffdeck-desktop.sh desk [--cwd <dir>]`.
 - **New project (PROJ-01/02):** `buffdeck-msg new-project <name>` / `POST /ctl/new-project` creates `~/Projects/<name>` (or `PROJMAP_ROOT`) with ProjMap stubs README/AGENTS/TODO, git init + initial commit, `.freebuff/project-id` (UUID v4) + `.gitignore`, updates `.projmap.json` (+`.bak`, archived kept), opens it in the next free Deck tab. e2e `new-project` PASS.
 - **Decision D20:** desktop tiling is NOT required. Desktop threads enter read-only from the scan and CLI chats enter with full context through import; DESK button / `SUPER + ALT + D` stay optional comfort only.
-- **Checks:** cargo test 249 passed, 1 ignored; clippy + fmt clean; e2e new-project/open-folder/tabs PASS; debug build refreshed. Running BuffDeck (pid 996954) not restarted: new UI/route need next app start.
+- **Checks:** cargo test 250 passed, 1 ignored; clippy + fmt clean; e2e new-project/open-folder/tabs PASS; debug build refreshed. Running BuffDeck (pid 996954) not restarted: new UI/route need next app start.
 
 ## Still valid from v4
 - `SUPER + ALT + D` (hypr/buffdeck.lua) toggles 62/38 pane via `--desktop-pane`; `open-folder` contract; desktop folder precedence BUFFDECK_DESKTOP_HOME -> ~/Work/desktop -> ~/.config/freebuff-desktop; `buffdeck` not on PATH yet (use PROJMAP_BUFFDECK_BIN or UPROJ-04).
