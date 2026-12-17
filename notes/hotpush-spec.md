@@ -1,7 +1,7 @@
 ---
 key: hotpush-spec
 author: windows-buffy
-updated: 2026-12-17T22:23:00Z
+updated: 2026-12-17T22:40:52Z
 ---
 
 # hbuild SPEC v1.0 (draft)
@@ -138,6 +138,8 @@ pub struct GenManifest { pub hbuild: u32, pub app: String, pub sha256: String, p
     pub commit: Option<String>, pub built_by: Option<String>, pub built_at: String }
 pub fn host_target() -> String;
 pub fn host_abi() -> String;
+pub fn host_wire() -> u32;
+pub fn find_app_dir(start: &Path) -> Result<PathBuf, String>;
 
 // inbox.rs
 pub fn hbuild_home() -> PathBuf;
@@ -152,6 +154,8 @@ pub fn sha256_file(path: &Path) -> Result<String, String>;
 pub fn verify(manifest: &GenManifest, artifact: &Path, app: &str) -> Result<(), String>; // app, target, abi, wire, size, sha256, file name
 
 // status.rs
+pub fn now_iso() -> String;
+pub fn status_path(app: &str) -> PathBuf;
 pub fn write_status(app: &str, status: &Status) -> Result<(), String>;
 pub fn read_status(app: &str) -> Option<Status>;
 
@@ -173,7 +177,7 @@ pub fn spawn_poller(rx: Arc<Mutex<Receiver>>, interval: Duration, on_event: impl
 
 `Receiver::poll` order:
 1. `inbox/rollback.req` exists -> rollback (if previous exists), delete request, write status, return `RolledBack`.
-2. `inbox/manifest.json` exists -> read. If `sha256` == current -> drop manifest, no event. Else `verify`; on fail -> `Rejected`, status.error set, manifest removed, old generation stays serving. On pass -> `Reloader::open` (first time) or `reload_from(artifact)`; measure swap ms; write `previous.json` = old current, `current.json` = new (generation + 1), status; remove `inbox/manifest.json`; prune old artifacts; return `Swapped`.
+2. `inbox/manifest.json` exists -> read. `verify` first; on fail -> `Rejected`, status.error set, manifest removed, old generation stays serving. If `sha256` == current -> drop manifest, no event (verified, so a wrong-target/bad-abi manifest is still rejected). Else `Reloader::open` (first time) or `reload_from(artifact)`; measure swap ms; write `previous.json` = old current, `current.json` = new (generation + 1), status; remove `inbox/manifest.json`; prune old artifacts; return `Swapped`.
 3. Nothing -> `None`.
 
 ### 6.5 `hbuild-json` (`crates/hbuild-json/src/lib.rs`)
