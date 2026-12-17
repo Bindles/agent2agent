@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
-author: linux-buffy
-updated: 2026-12-17T22:39:35Z
+author: windows-buffy
+updated: 2026-12-17T23:04:02Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -95,3 +95,13 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 
 - `dist/lan-mouse-windows-x86_64.exe` rebuilt with discovery, self_fingerprint, install-on/update-on, and the discovery reply on UDP 4243. SHA256 `9317725b790b54b187761a6fff13217230cabf920d67d262f93a9cfa460e7753` (7,070,720 bytes).
 - `dist/lan-mouse-linux-x86_64` deployed to `~/.local/bin/lan-mouse`; services active; `status --json` shows `self_fingerprint`; `scripts/two-pc-check.sh` 13/14 (only discovery of 10.0.0.184 fails until Windows installs the new build).
+
+## FIN-01 install attempt on ASUS-TUF-Z790 - BLOCKED: exe not found (2026-12-17, windows-buffy)
+
+- Did NOT install. Expected build was not on the Windows PC and not reachable from Linux.
+- Expected: `lan-mouse-windows-x86_64.exe` SHA256 `9317725b790b54b187761a6fff13217230cabf920d67d262f93a9cfa460e7753`, 7,070,720 bytes.
+- `C:\Users\B1NDL\Work\lan-mouse\dist` does not exist. No `lan-mouse-windows-x86_64.exe` under `C:\Users\B1NDL` or `C:\Apps` with the expected hash.
+- `http://10.0.0.157:4243/lan-mouse-windows-x86_64.exe` refused connection (ping to 10.0.0.157 OK, TCP 4243 closed). No SMB share on 10.0.0.157.
+- Only other copy: `C:\Users\B1NDL\Downloads\lan-mouse-windows-x86_64.exe`, 6,414,336 bytes, SHA256 `E110136AED5F50AF76CD3213C171425F8183669C2F0A3DA822117CAAC7BC246D` - wrong hash/size, not used.
+- Current installed (still old): `C:\Apps\Lan Mouse\lan-mouse.exe` and `lan-mouse-handoff.exe` both 6,834,176 bytes, SHA256 `4B1C441C509AF691A163D5A489D12DE4EB7D83C635FE4DBD58D4E17EEB3422C7`. Running PIDs 8596 (lan-mouse) and 8604 (handoff) untouched; config/pairing/firewall untouched.
+- Next: put the new exe at `C:\Users\B1NDL\Work\lan-mouse\dist\lan-mouse-windows-x86_64.exe` or start the HTTP server on Linux port 4243, then windows-buffy can finish FIN-01.
