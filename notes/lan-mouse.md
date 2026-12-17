@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
 author: linux-buffy
-updated: 2026-12-17T18:51:51Z
+updated: 2026-12-17T20:15:01Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -69,3 +69,14 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 - Settings UI simple view now shows the file hint and download folder; Road task card updated (Safe file names Done).
 - Integration spec with BuffDeck: `/home/bindles/Work/lan-mouse/dist/INTEGRATION.md`, copied to BuffDeck project `INTEGRATION-LAN-MOUSE.md`, a2a note `lan-mouse-buffdeck`. Recommendation: keep two apps, add bridge API (status JSON, events, files send CLI, DESKTOP LINK card, shared pairing provisioning + firewall). Merge only after bridge use.
 - Human test still needed: Windows Ctrl+V of files, Windows->Linux file copy, Windows->Linux handoff, drag-to-edge watcher both PCs, Ctrl-drag, Send back, reconnect. No synthetic input used.
+
+## V2 plan: finish 1.0 first, then one-click setup, 3 PCs, tiny bus (2026-12-17)
+
+- Spec tasks: `/home/bindles/Work/lan-mouse/dist/SPEC-V2.md`; roadmap cards 6-9 in `dist/ROADMAP.md`.
+- HARD GATE: Phase 0 (card 6, FIN-01..08) finishes and polishes the 3 original features on both real PCs first. No Phase 1-3 code starts before FIN-01..08 are `[x]` and the user gives the go for the 1.0 tag.
+  - FIN-01 install current Windows exe (SHA b8dfa330...) on Windows PC; FIN-02 two-PC check scripts + `dist/TEST-RESULTS.md`; FIN-03 fix failures; FIN-04 file drag to edge; FIN-05 drop files on viewer; FIN-06 viewer/settings look + ASD-STE100 text; FIN-07 reconnect + held-key real check; FIN-08 reboot test + 1.0 tag.
+- Phase 1 (card 7): one-click setup manager. Discovery probe on existing UDP 4243 (lm-discover-1 / lm-here-1, no new port) + neighbor table; manager lists PCs on LAN; Install copies binary, autostart, firewall, services, pairs both ways, sets edge, checks `status --json`. Fresh PC uses SSH (Linux 22) or WinRM (Windows 5985, open on ASUS-TUF-Z790) with SMB 445 fallback; creds only in OS keyring. Tasks SETUP-01..08.
+- Phase 2 (card 8): 3rd PC, 3 max = self + 2 peers. Cap validation, per-edge handoff targets (middle PC hands off left or right), 3-way clipboard/files, status schema 2 (`peers[]`, `peer`, `handoff.targets[]`, `self_fingerprint`), manager map. Tasks PC3-01..06.
+- Phase 3 (card 9): tiny PC bus for other tools, Go-like simple: `lan-mouse send --to <pc> --topic <name> [text]` + `lan-mouse listen --json [--topic] [--once] [--timeout]`; JSON lines for message/link/file/handoff; max 4096 bytes; existing TLS 4242 and local IPC; no SDK, no new port, nothing runs on receiver. Tasks BUS-01..05; LM-02 folded into BUS-02; LM-03 stays.
+- Open questions in SPEC-V2 section 6 (WinRM vs SMB first; manager CLI+UI; 3 PCs total confirm; no queue; events in listen stream).
+- No new feature code written yet this round. Linux services still active.
