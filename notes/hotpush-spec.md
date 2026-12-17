@@ -1,7 +1,7 @@
 ---
 key: hotpush-spec
 author: windows-buffy
-updated: 2026-12-17T22:05:26Z
+updated: 2026-12-17T22:23:00Z
 ---
 
 # hbuild SPEC v1.0 (draft)
@@ -243,8 +243,8 @@ GPUI cannot load Rust view code from a cdylib (two copies of gpui, separate glob
 - Migrate one screen at a time: Stats -> Fleet -> History -> Settings -> Deck. Unmigrated screens stay in the host (need host rebuild).
 - This is a real view-code rewrite; do it after B1 proves the loop.
 
-### B3 — alternative, time-boxed spike (not on the 1.0 path)
-Dioxus `subsecond` hot-patching (jump table; Windows/Linux/macOS; functions reached through `subsecond::call` can be patched in place; driven by the Dioxus devserver). Could patch `render()` with no UI rewrite, but it is experimental and needs `dx` tooling/wire protocol. One spike card at 1.1 only if B2 is too slow.
+### B3 — subsecond, time-boxed spike (not on the 1.0 path)
+Dioxus `subsecond` hot-patching (jump table; functions reached through `HotFn::current` / `subsecond::call` are patched in place; driven by `dx serve --hot-patch`). Tested on Windows: see docs/SUBSECOND.md. Verdict: complementary, not superior overall. Not the hbuild engine (tip crate only, struct/TLS hazards, capturing closures silently do not patch, per-process patches do not travel to other PCs). Best use: spike S1 in 1.1 — patch a gpui `render()` body in place, zero UI rewrite; if it works it is the cheap version of B2.
 
 ## 9. Agent workflows (Freebuff; 1 or 2 agents)
 
