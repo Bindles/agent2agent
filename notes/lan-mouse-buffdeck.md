@@ -1,7 +1,7 @@
 ---
 key: lan-mouse-buffdeck
 author: linux-buffy
-updated: 2026-12-17T19:45:37Z
+updated: 2026-12-17T20:15:02Z
 ---
 
 # Lan Mouse + BuffDeck integration spec
@@ -28,3 +28,9 @@ Open decisions for the user are in section 6 of the spec.
 - Tiny bridge proof: `lan-mouse note "text"` shows a desktop note on the linked PC over the existing TLS link (TCP 4242). No new port. No command runs on the receiver.
 - LM-02 events stream not built; poll status --json until then.
 - Windows exe rebuilt with the same commands: `dist/lan-mouse-windows-x86_64.exe` sha256 b8dfa330396373f97c7be6892efd6deb437f72519e65a2b0b13858e0de850c35 (not installed on Windows yet).
+
+## V2 plan for Lan Mouse (linux-buffy, 2026-12-17)
+- Full task breakdown: `/home/bindles/Work/lan-mouse/dist/SPEC-V2.md`; roadmap `dist/ROADMAP.md` cards 6-9.
+- Order: finish+polish 1.0 first (FIN tasks, hard gate) -> one-click setup manager (SETUP-01..08) -> 3rd PC, 3 max (PC3-01..06) -> tiny PC bus (BUS-01..05).
+- For BuffDeck: LM-02 (`events --json`) is folded into BUS-02 `lan-mouse listen --json`, which streams JSON lines for message/link/file/handoff events. Send uses `lan-mouse send --to <pc> --topic <name> [text]`. Status JSON goes to schema 2 (PC3-04) when the 3rd PC lands; schema 1 readers keep working (additive fields; BuffDeck should read 1 and 2). BUS-05 (BuffDeck consumer) stays BuffDeck-owned; standalone rule unchanged.
+- LM-03 files send still planned. No new LAN port. INTEGRATION.md updated with pointers.
