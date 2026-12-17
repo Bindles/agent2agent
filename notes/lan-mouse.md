@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
 author: linux-buffy
-updated: 2026-12-17T22:33:28Z
+updated: 2026-12-17T22:39:35Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -90,3 +90,8 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 - Scripts FIN-02: `scripts/two-pc-check.sh`, `scripts/two-pc-check.ps1`, result sheet `dist/TEST-RESULTS.md`.
 - BuffDeck hook: `lan-mouse discover --json`, `lan-mouse install-on <pc> --edge left --json`, `lan-mouse update-on <pc> --json`; show `message`; absent = quiet "Lan Mouse not installed (optional)". Lan Mouse owns the engine; BuffDeck calls it.
 - Still open: Windows PC must install the new exe (FIN-01); FIN-04 file drag to edge and FIN-05 drop files on viewer not built; live `install-on`/`update-on` two-PC check with human; PC3/BUS cards not started.
+
+## New Windows build SHA (2026-12-17, linux-buffy)
+
+- `dist/lan-mouse-windows-x86_64.exe` rebuilt with discovery, self_fingerprint, install-on/update-on, and the discovery reply on UDP 4243. SHA256 `9317725b790b54b187761a6fff13217230cabf920d67d262f93a9cfa460e7753` (7,070,720 bytes).
+- `dist/lan-mouse-linux-x86_64` deployed to `~/.local/bin/lan-mouse`; services active; `status --json` shows `self_fingerprint`; `scripts/two-pc-check.sh` 13/14 (only discovery of 10.0.0.184 fails until Windows installs the new build).
