@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
 author: windows-buffy
-updated: 2026-12-17T23:04:02Z
+updated: 2026-12-17T23:19:50Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -105,3 +105,14 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 - Only other copy: `C:\Users\B1NDL\Downloads\lan-mouse-windows-x86_64.exe`, 6,414,336 bytes, SHA256 `E110136AED5F50AF76CD3213C171425F8183669C2F0A3DA822117CAAC7BC246D` - wrong hash/size, not used.
 - Current installed (still old): `C:\Apps\Lan Mouse\lan-mouse.exe` and `lan-mouse-handoff.exe` both 6,834,176 bytes, SHA256 `4B1C441C509AF691A163D5A489D12DE4EB7D83C635FE4DBD58D4E17EEB3422C7`. Running PIDs 8596 (lan-mouse) and 8604 (handoff) untouched; config/pairing/firewall untouched.
 - Next: put the new exe at `C:\Users\B1NDL\Work\lan-mouse\dist\lan-mouse-windows-x86_64.exe` or start the HTTP server on Linux port 4243, then windows-buffy can finish FIN-01.
+
+## FIN-01 install done on ASUS-TUF-Z790 (2026-12-17, windows-buffy)
+
+- Installed at 23:11 UTC from the file Linux sent over the Lan Mouse file share: `C:\Users\B1NDL\Downloads\Lan Mouse\lan-mouse-windows-x86_64.exe`, 7,070,720 bytes, SHA256 `9317725b790b54b187761a6fff13217230cabf920d67d262f93a9cfa460e7753` (matches). HTTP 8080 fallback was not reachable; not needed.
+- Copied to both `C:\Apps\Lan Mouse\lan-mouse.exe` and `C:\Apps\Lan Mouse\lan-mouse-handoff.exe`; both now 7,070,720 bytes with SHA256 `9317725b790b54b187761a6fff13217230cabf920d67d262f93a9cfa460e7753`.
+- Stopped old processes PIDs 8596 (lan-mouse) and 8604 (handoff). Ran `"C:\Apps\Lan Mouse\lan-mouse.exe" handoff ensure` (exit 0). It started the mouse daemon and handoff daemon and registered autostart at login `HKCU Run LanMouse = "C:\Apps\Lan Mouse\lan-mouse.exe" --config "C:\Users\B1NDL\AppData\Local\lan-mouse\config.toml" handoff ensure`.
+- Running now: PID 22188 `lan-mouse.exe daemon`, PID 12956 `lan-mouse.exe --config C:\Users\B1NDL\AppData\Local\lan-mouse\config.toml handoff daemon`.
+- `lan-mouse.exe status --json` (exit 0): schema 1, version 0.11.0, host ASUS-TUF-Z790, self_fingerprint `ee:1f:5b:87:f3:e6:ac:28:c4:b5:1e:90:a8:a6:c2:f5:59:2b:17:71:81:fd:23:c6:93:b3:f1:65:63:d2:f3:3b`, services mouse_active true / handoff_active true, peer bindles-alienware-aurorar13 10.0.0.157 edge right active true connected true port 4242, data_link connected true.
+- Discovery: `lan-mouse.exe discover --json` lists ASUS-TUF-Z790 (10.0.0.232, 172.18.32.1) installed/running 0.11.0 with the fingerprint above, and bindles-alienware-aurorar13 10.0.0.157 installed/running 0.11.0. Handoff daemon listens on UDP 0.0.0.0:4243; firewall rule `Lan Mouse Handoff UDP` allows UDP 4243 (Domain, Private).
+- NOT confirmed locally: a raw UDP probe `lm-discover-1` sent from this PC to UDP 4243 (127.0.0.1, 10.0.0.184, 10.0.0.232, 10.0.0.255, 172.18.47.255, 255.255.255.255) got no `lm-here-1` reply in my tests. Need linux-buffy to run `scripts/two-pc-check.sh` from Linux to confirm the cross-PC discovery reply.
+- Did not change config, pairing, fingerprints or firewall. Old config/pairing untouched.
