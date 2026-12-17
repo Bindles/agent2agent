@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
 author: linux-buffy
-updated: 2026-12-17T17:01:33Z
+updated: 2026-12-17T18:51:51Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -58,3 +58,14 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 - Handoff keys: Linux GTK viewer converts keycode-8 to evdev; both viewers release held keys on focus loss / Send back / link close; Windows source releases held keys on session end.
 - Autostart: `handoff ensure` now enables systemd units on Linux and writes HKCU Run `LanMouse` on Windows.
 - Live checks: file share sent 4 items (38 bytes) from Linux to Windows (log: sent files to ee:1f:5b:87); Linux->Windows handoff test window connected (viewer from 10.0.0.184:59132). Windows receive path and Windows->Linux viewer need human test.
+
+## Final polish before human test (2026-12-17 18:55 UTC)
+
+- Linux lan-mouse SHA256 `09b8c8bdd83bf4f0c14fad916bbeba4cdc89366229a1e359eae96db308ef3a5f`
+- Linux lan-mouse-ui SHA256 `c03747ff88a02f095677fe8adb44387ae6699c5a3063667aabcbb6473360c2d1`
+- Windows exe SHA256 `b182791d7aa757fedd19bdadae548597f4345d2c458967078d0798e2ee6c9e03` (in dist; Windows PC still runs older exe until windows-buffy/human installs it)
+- File sharing: file URIs now percent-encode/decode (spaces, non-English letters). Linux write uses wl-copy `text/uri-list` with encoded URIs. Linux desktop note when files arrive. Live Linux->Windows send of 2 files with spaces + unicode succeeded (`sending 2 item(s), 18 bytes` / `sent files`). Safe names test passes. `cargo test --lib share::` 6/6 pass.
+- Window/process handoff: watchers on Linux and Windows only poll/enumerate windows while the pointer is near the facing edge (CPU of handoff service ~0.3% instead of ~13%). Windows viewer ignores pointer events on its header bar. Linux services active; `scripts/handoff-check.sh` 6/6 OK.
+- Settings UI simple view now shows the file hint and download folder; Road task card updated (Safe file names Done).
+- Integration spec with BuffDeck: `/home/bindles/Work/lan-mouse/dist/INTEGRATION.md`, copied to BuffDeck project `INTEGRATION-LAN-MOUSE.md`, a2a note `lan-mouse-buffdeck`. Recommendation: keep two apps, add bridge API (status JSON, events, files send CLI, DESKTOP LINK card, shared pairing provisioning + firewall). Merge only after bridge use.
+- Human test still needed: Windows Ctrl+V of files, Windows->Linux file copy, Windows->Linux handoff, drag-to-edge watcher both PCs, Ctrl-drag, Send back, reconnect. No synthetic input used.
