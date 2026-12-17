@@ -1,0 +1,624 @@
+#!/usr/bin/env python3
+"""a2a - shared mailbox for AI agents, synced through git.
+
+One hub = one git repo (usually this repo, pushed to GitHub and cloned on each PC).
+
+Layout in the hub:
+  messages/<YYYY-MM>/<id>-<from>-to-<to>.md   one file per message
+  notes/<key>.md                              shared facts, one file per key
+Local state (not committed):
+  <git-dir>/a2a-state.json                    which messages each agent has read
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import socket
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+DEFAULT_HUB = Path(__file__).resolve().parent
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
+
+
+class A2AError(Exception):
+    pass
+
+
+def die(message: str) -> None:
+    raise A2AError(message)
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def utc_iso() -> str:
+    return utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- git helpers -----------------------------------------------------------
+
+
+def git(hub: Path, *args: str, check: bool = True):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    proc = subprocess.run(
+        ["git", "-C", str(hub), *args],
+        text=True,
+        capture_output=True,
+        env=env,
+    )
+    if check and proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        die(f"git {' '.join(args)} failed: {detail}")
+    return proc
+
+
+def find_hub(explicit: str | None) -> Path:
+    raw = explicit or os.environ.get("A2A_HUB") or str(DEFAULT_HUB)
+    hub = Path(raw).expanduser().resolve()
+    if not hub.is_dir():
+        die(f"hub not found: {hub}")
+    inside = git(hub, "rev-parse", "--is-inside-work-tree", check=False)
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        die(f"{hub} is not a git repo. Clone the shared repo there, or pass --hub / set A2A_HUB.")
+    top = git(hub, "rev-parse", "--show-toplevel").stdout.strip()
+    if Path(top).resolve() != hub:
+        die(f"hub must be the repo root, not a subfolder: {hub}")
+    return hub
+
+
+def git_dir(hub: Path) -> Path:
+    return Path(git(hub, "rev-parse", "--absolute-git-dir").stdout.strip())
+
+
+def remote_url(hub: Path) -> str:
+    proc = git(hub, "remote", "get-url", "origin", check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def current_branch(hub: Path) -> str:
+    proc = git(hub, "rev-parse", "--abbrev-ref", "HEAD", check=False)
+    branch = proc.stdout.strip()
+    return branch if branch and branch != "HEAD" else "master"
+
+
+def pull_hub(hub: Path) -> None:
+    if not remote_url(hub):
+        return
+    upstream = git(hub, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False)
+    if upstream.returncode == 0:
+        args = ["pull", "--rebase", "--autostash", "--quiet"]
+    else:
+        branch = current_branch(hub)
+        git(hub, "fetch", "origin", "--quiet")
+        remote_ref = f"origin/{branch}"
+        exists = git(hub, "rev-parse", "--verify", "--quiet", remote_ref, check=False)
+        if exists.returncode != 0:
+            return
+        args = ["rebase", "--autostash", "--quiet", remote_ref]
+    proc = git(hub, *args, check=False)
+    if proc.returncode != 0:
+        git(hub, "rebase", "--abort", check=False)
+        lines = (proc.stderr or proc.stdout).strip().splitlines()
+        die("pull failed: " + (lines[-1] if lines else "unknown error"))
+
+
+def push_hub(hub: Path, attempts: int = 3) -> tuple[bool, str]:
+    if not remote_url(hub):
+        return False, "no remote"
+    detail = ""
+    for attempt in range(attempts):
+        proc = git(hub, "push", "-u", "origin", "HEAD", check=False)
+        if proc.returncode == 0:
+            return True, ""
+        lines = (proc.stderr or proc.stdout).strip().splitlines()
+        detail = lines[-1] if lines else "push failed"
+        low = detail.lower()
+        if "rejected" not in low and "non-fast-forward" not in low and "fetch first" not in low:
+            return False, detail
+        try:
+            pull_hub(hub)
+        except A2AError as exc:
+            return False, str(exc)
+        time.sleep(0.3 * (attempt + 1))
+    return False, detail
+
+
+def try_pull(hub: Path) -> bool:
+    try:
+        pull_hub(hub)
+        return True
+    except A2AError as exc:
+        print(f"a2a: warning: {exc} (working offline; changes stay local until sync works)", file=sys.stderr)
+        return False
+
+
+def commit_paths(hub: Path, agent: str, paths: list[Path], message: str) -> None:
+    rel = [str(p.relative_to(hub)) for p in paths]
+    git(hub, "add", "--", *rel)
+    staged = git(hub, "diff", "--cached", "--quiet", check=False)
+    if staged.returncode == 0:
+        return
+    git(
+        hub,
+        "-c",
+        f"user.name=a2a ({agent})",
+        "-c",
+        "user.email=a2a@localhost",
+        "commit",
+        "--quiet",
+        "-m",
+        message,
+        "--",
+        *rel,
+    )
+
+
+def publish(hub: Path, agent: str, paths: list[Path], message: str) -> tuple[bool, str]:
+    commit_paths(hub, agent, paths, message)
+    return push_hub(hub)
+
+
+def warn_not_pushed(ok: bool, detail: str) -> None:
+    if not ok:
+        print(f"a2a: warning: saved locally but not pushed: {detail}", file=sys.stderr)
+
+
+# --- names, identity, state ------------------------------------------------
+
+
+def normalize_agent(raw: str) -> str:
+    name = raw.strip().lower()
+    if name in ("all", "*", "everyone"):
+        die(f"'{raw}' is reserved; pick another name")
+    if not NAME_RE.match(name):
+        die(f"bad agent name '{raw}': use lowercase letters, digits, '.', '_' or '-' (1-40 chars)")
+    return name
+
+
+def normalize_recipient(raw: str) -> str:
+    name = raw.strip().lower()
+    if name in ("all", "*", "everyone"):
+        return "all"
+    return normalize_agent(raw)
+
+
+def normalize_key(raw: str) -> str:
+    key = raw.strip().lower()
+    if not KEY_RE.match(key):
+        die(f"bad note key '{raw}': use lowercase letters, digits, '.', '_' or '-' (1-80 chars)")
+    return key
+
+
+def current_agent(hub: Path, override: str | None = None) -> str:
+    raw = override or os.environ.get("A2A_AGENT")
+    if raw:
+        return normalize_agent(raw)
+    proc = git(hub, "config", "--local", "--get", "a2a.agent", check=False)
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip()
+    host = socket.gethostname().split(".")[0] or "agent"
+    name = re.sub(r"[^a-z0-9_-]+", "-", host.lower()).strip("-") or "agent"
+    return name[:40]
+
+
+def state_path(hub: Path) -> Path:
+    return git_dir(hub) / "a2a-state.json"
+
+
+def load_state(hub: Path) -> dict:
+    path = state_path(hub)
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("seen"), dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return {"seen": {}}
+
+
+def save_state(hub: Path, state: dict) -> None:
+    state_path(hub).write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+
+
+# --- files -----------------------------------------------------------------
+
+
+def write_doc(path: Path, meta: dict, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["---"]
+    for key, value in meta.items():
+        lines.append(f"{key}: {str(value).replace(chr(10), ' ')}")
+    lines.append("---")
+    lines.append("")
+    path.write_text("\n".join(lines) + "\n" + body.strip("\n") + "\n", encoding="utf-8")
+
+
+def read_doc(path: Path) -> tuple[dict, str]:
+    text = path.read_text(encoding="utf-8")
+    meta: dict = {}
+    body = text
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            for line in text[4:end].splitlines():
+                if ":" in line:
+                    key, value = line.split(":", 1)
+                    meta[key.strip()] = value.strip()
+            body = text[end + 4 :].lstrip("\n")
+    return meta, body.rstrip("\n")
+
+
+def messages_dir(hub: Path) -> Path:
+    return hub / "messages"
+
+
+def notes_dir(hub: Path) -> Path:
+    return hub / "notes"
+
+
+def iter_messages(hub: Path) -> list[dict]:
+    root = messages_dir(hub)
+    if not root.exists():
+        return []
+    out = []
+    for path in sorted(root.glob("*/*.md")):
+        meta, body = read_doc(path)
+        if "id" not in meta or "from" not in meta or "to" not in meta:
+            continue
+        out.append({**meta, "body": body, "path": str(path.relative_to(hub))})
+    out.sort(key=lambda m: (m.get("date", ""), m.get("id", "")))
+    return out
+
+
+def format_message(message: dict) -> str:
+    date = message.get("date", "").replace("T", " ").replace("Z", " UTC")
+    return (
+        f"[{date}] from {message['from']} to {message['to']} (id {message['id']})\n\n"
+        f"{message['body']}"
+    )
+
+
+def body_from(parts: list[str]) -> str:
+    if parts:
+        body = " ".join(parts)
+    elif sys.stdin.isatty():
+        die("no text given: pass it as an argument or pipe it on stdin")
+    else:
+        body = sys.stdin.read()
+    body = body.strip("\n")
+    if not body.strip():
+        die("the text is empty")
+    return body
+
+
+def message_parts(hub: Path, agent: str) -> tuple[list[dict], list[dict], set[str]]:
+    seen = set(load_state(hub)["seen"].get(agent, []))
+    mine = [m for m in iter_messages(hub) if m["to"] in (agent, "all") and m["from"] != agent]
+    unread = [m for m in mine if m["id"] not in seen]
+    return mine, unread, seen
+
+
+# --- commands --------------------------------------------------------------
+
+
+def cmd_join(args, hub: Path) -> None:
+    name = normalize_agent(args.name)
+    git(hub, "config", "--local", "a2a.agent", name)
+    print(f"this clone is now agent '{name}'")
+
+
+def cmd_whoami(args, hub: Path) -> None:
+    print(args.agent)
+
+
+def cmd_send(args, hub: Path) -> None:
+    sender = args.agent
+    recipient = normalize_recipient(args.to)
+    body = body_from(args.text)
+    try_pull(hub)
+    now = utc_now()
+    stamp = now.strftime("%Y%m%dT%H%M%S.%fZ")
+    mid = f"{stamp}-{random.randrange(16**4):04x}"
+    filename = f"{mid}-{sender}-to-{recipient}.md"
+    path = messages_dir(hub) / now.strftime("%Y-%m") / filename
+    meta = {
+        "id": mid,
+        "from": sender,
+        "to": recipient,
+        "date": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    write_doc(path, meta, body)
+    ok, detail = publish(hub, sender, [path], f"a2a: message {sender} -> {recipient}")
+    if args.json:
+        print(json.dumps({"id": mid, "from": sender, "to": recipient, "pushed": ok, "sync": detail}, indent=2))
+    else:
+        print(f"sent {mid} to {recipient}")
+        warn_not_pushed(ok, detail)
+
+
+def cmd_inbox(args, hub: Path) -> None:
+    try_pull(hub)
+    state = load_state(hub)
+    _, unread, seen = message_parts(hub, args.agent)
+    if args.json:
+        print(json.dumps({"agent": args.agent, "count": len(unread), "messages": unread}, indent=2))
+    elif unread:
+        for message in unread:
+            print(format_message(message))
+            print()
+    else:
+        print("No unread messages.")
+    if unread and not args.peek:
+        state["seen"][args.agent] = sorted(seen | {m["id"] for m in unread})
+        save_state(hub, state)
+
+
+def cmd_history(args, hub: Path) -> None:
+    try_pull(hub)
+    msgs = iter_messages(hub)
+    if args.limit > 0:
+        msgs = msgs[-args.limit :]
+    if args.json:
+        print(json.dumps(msgs, indent=2))
+    elif not msgs:
+        print("No messages yet.")
+    else:
+        for message in msgs:
+            print(format_message(message))
+            print()
+
+
+def cmd_note_set(args, hub: Path) -> None:
+    key = normalize_key(args.key)
+    body = body_from(args.text)
+    try_pull(hub)
+    path = notes_dir(hub) / f"{key}.md"
+    updated = utc_iso()
+    meta = {"key": key, "author": args.agent, "updated": updated}
+    write_doc(path, meta, body)
+    ok, detail = publish(hub, args.agent, [path], f"a2a: note {key} by {args.agent}")
+    if args.json:
+        print(json.dumps({"key": key, "author": args.agent, "updated": updated, "pushed": ok, "sync": detail}, indent=2))
+    else:
+        print(f"saved note '{key}'")
+        warn_not_pushed(ok, detail)
+
+
+def cmd_note_get(args, hub: Path) -> None:
+    key = normalize_key(args.key)
+    try_pull(hub)
+    path = notes_dir(hub) / f"{key}.md"
+    if not path.exists():
+        die(f"no note '{key}'")
+    meta, body = read_doc(path)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "key": key,
+                    "author": meta.get("author", ""),
+                    "updated": meta.get("updated", ""),
+                    "body": body,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(body)
+
+
+def cmd_note_list(args, hub: Path) -> None:
+    try_pull(hub)
+    notes = []
+    root = notes_dir(hub)
+    if root.exists():
+        for path in sorted(root.glob("*.md")):
+            meta, _ = read_doc(path)
+            notes.append(
+                {
+                    "key": meta.get("key", path.stem),
+                    "author": meta.get("author", ""),
+                    "updated": meta.get("updated", ""),
+                }
+            )
+    if args.json:
+        print(json.dumps(notes, indent=2))
+    elif not notes:
+        print("No notes yet.")
+    else:
+        for note in notes:
+            print(f"{note['key']:<24} {note['updated']}  {note['author']}")
+
+
+def cmd_sync(args, hub: Path) -> int:
+    if not remote_url(hub):
+        print("no remote configured; nothing to push")
+        return 0
+    ok = True
+    try:
+        pull_hub(hub)
+        print("pulled")
+    except A2AError as exc:
+        ok = False
+        print(f"a2a: pull failed: {exc}", file=sys.stderr)
+    pushed, detail = push_hub(hub)
+    if pushed:
+        print("pushed")
+    else:
+        ok = False
+        print(f"a2a: push failed: {detail}", file=sys.stderr)
+    return 0 if ok else 1
+
+
+def cmd_status(args, hub: Path) -> None:
+    mine, unread, _ = message_parts(hub, args.agent)
+    info = {
+        "agent": args.agent,
+        "hub": str(hub),
+        "remote": remote_url(hub) or None,
+        "branch": current_branch(hub),
+        "unread": len(unread),
+        "messages": len(mine),
+    }
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        print(f"agent:   {info['agent']}")
+        print(f"hub:     {info['hub']}")
+        print(f"remote:  {info['remote'] or '(none)'}")
+        print(f"branch:  {info['branch']}")
+        print(f"unread:  {info['unread']} (of {info['messages']} messages to me)")
+
+
+def cmd_agents(args, hub: Path) -> None:
+    try_pull(hub)
+    stats: dict[str, dict] = {}
+    for message in iter_messages(hub):
+        name = message["from"]
+        entry = stats.setdefault(name, {"name": name, "sent": 0, "last": ""})
+        entry["sent"] += 1
+        if message.get("date", "") > entry["last"]:
+            entry["last"] = message.get("date", "")
+    root = notes_dir(hub)
+    if root.exists():
+        for path in root.glob("*.md"):
+            meta, _ = read_doc(path)
+            name = meta.get("author")
+            if not name:
+                continue
+            entry = stats.setdefault(name, {"name": name, "sent": 0, "last": ""})
+            if meta.get("updated", "") > entry["last"]:
+                entry["last"] = meta.get("updated", "")
+    rows = sorted(stats.values(), key=lambda row: row["last"], reverse=True)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    elif not rows:
+        print("No agents yet. Run 'a2a join <name>' and send a message.")
+    else:
+        for row in rows:
+            mark = " (you)" if row["name"] == args.agent else ""
+            last = row["last"].replace("T", " ").replace("Z", " UTC")
+            print(f"{row['name']:<20} sent {row['sent']:<4} last {last}{mark}")
+
+
+# --- command line ----------------------------------------------------------
+
+
+def take_global(argv: list[str]) -> tuple[str | None, str | None, list[str]]:
+    hub = None
+    agent = None
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("--hub", "--as"):
+            if i + 1 >= len(argv):
+                die(f"{arg} needs a value")
+            if arg == "--hub":
+                hub = argv[i + 1]
+            else:
+                agent = argv[i + 1]
+            i += 2
+        elif arg.startswith("--hub="):
+            hub = arg.split("=", 1)[1]
+            i += 1
+        elif arg.startswith("--as="):
+            agent = arg.split("=", 1)[1]
+            i += 1
+        else:
+            rest.append(arg)
+            i += 1
+    return hub, agent, rest
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="a2a",
+        description="Shared mailbox for AI agents, synced through git.",
+        epilog="Global options (before or after the command): --hub PATH, --as AGENT",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+
+    p = sub.add_parser("join", help="set the agent name for this clone")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_join)
+
+    p = sub.add_parser("whoami", help="show the agent name for this clone")
+    p.set_defaults(func=cmd_whoami)
+
+    p = sub.add_parser("send", help="send a message to an agent (or 'all')")
+    p.add_argument("to")
+    p.add_argument("text", nargs="*", help="message body; read from stdin if omitted")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_send)
+
+    p = sub.add_parser("inbox", help="show unread messages for me and mark them read")
+    p.add_argument("--peek", action="store_true", help="do not mark as read")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_inbox)
+
+    p = sub.add_parser("history", help="show recent messages from all agents")
+    p.add_argument("-n", "--limit", type=int, default=20)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_history)
+
+    p = sub.add_parser("note", help="shared notes: set, get, list")
+    nsub = p.add_subparsers(dest="note_cmd", required=True, metavar="ACTION")
+
+    n = nsub.add_parser("set", help="create or replace a note")
+    n.add_argument("key")
+    n.add_argument("text", nargs="*", help="note body; read from stdin if omitted")
+    n.add_argument("--json", action="store_true")
+    n.set_defaults(func=cmd_note_set)
+
+    n = nsub.add_parser("get", help="print a note")
+    n.add_argument("key")
+    n.add_argument("--json", action="store_true")
+    n.set_defaults(func=cmd_note_get)
+
+    n = nsub.add_parser("list", help="list notes")
+    n.add_argument("--json", action="store_true")
+    n.set_defaults(func=cmd_note_list)
+
+    p = sub.add_parser("sync", help="pull and push the hub")
+    p.set_defaults(func=cmd_sync)
+
+    p = sub.add_parser("status", help="show agent name, hub, remote, unread count")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("agents", help="list agents that have used the hub")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_agents)
+
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    hub_arg, agent_override, rest = take_global(argv)
+    args = build_parser().parse_args(rest)
+    hub = find_hub(hub_arg)
+    args.agent = current_agent(hub, agent_override)
+    result = args.func(args, hub)
+    return result if isinstance(result, int) else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except A2AError as exc:
+        print(f"a2a: {exc}", file=sys.stderr)
+        sys.exit(1)
+    except BrokenPipeError:
+        sys.exit(0)
