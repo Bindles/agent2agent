@@ -102,8 +102,12 @@ def hub_lock(hub: Path):
         if fcntl is not None:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         elif msvcrt is not None:
-            handle.write(b"0")
-            handle.flush()
+            # Append mode would grow the lock file on every call; write the
+            # single locked byte only when the file is new.
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"0")
+                handle.flush()
             handle.seek(0)
             while True:
                 try:
@@ -159,6 +163,8 @@ def pull_hub(hub: Path) -> None:
 def push_hub(hub: Path, attempts: int = 3) -> tuple[bool, str]:
     if not remote_url(hub):
         return False, "no remote"
+    if os.environ.get("A2A_NO_PUSH"):
+        return False, "push skipped (A2A_NO_PUSH is set)"
     detail = ""
     for attempt in range(attempts):
         proc = git(hub, "push", "-u", "origin", "HEAD", check=False)
@@ -175,6 +181,27 @@ def push_hub(hub: Path, attempts: int = 3) -> tuple[bool, str]:
             return False, str(exc)
         time.sleep(0.3 * (attempt + 1))
     return False, detail
+
+
+def pending_push(hub: Path) -> bool:
+    """True when this clone has commits that origin does not have yet."""
+    if not remote_url(hub):
+        return False
+    upstream = git(hub, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False)
+    if upstream.returncode == 0:
+        rng = "@{u}..HEAD"
+    else:
+        remote_ref = f"refs/remotes/origin/{current_branch(hub)}"
+        if git(hub, "rev-parse", "--verify", "--quiet", remote_ref, check=False).returncode != 0:
+            return True
+        rng = f"{remote_ref}..HEAD"
+    proc = git(hub, "rev-list", "--count", rng, "--", "messages", "notes", check=False)
+    if proc.returncode != 0:
+        return False
+    try:
+        return int(proc.stdout.strip()) > 0
+    except ValueError:
+        return False
 
 
 def try_pull(hub: Path) -> bool:
@@ -278,6 +305,51 @@ def save_state(hub: Path, state: dict) -> None:
 # --- files -----------------------------------------------------------------
 
 
+META_KEYS = {"id", "from", "to", "date", "reply_to", "key", "author", "updated"}
+
+
+def _meta_block(text: str) -> tuple[dict, str] | None:
+    """Parse one leading `---` key: value block. Return (meta, rest) or None.
+
+    Unknown keys are kept: a newer agent may add fields that older clones
+    should ignore, not lose.
+    """
+    if not text.startswith("---\n"):
+        return None
+    end = text.find("\n---", 4)
+    if end == -1:
+        return None
+    if text[end + 4 : end + 5] not in ("", "\n"):
+        return None
+    meta: dict = {}
+    for line in text[4:end].splitlines():
+        if not line.strip():
+            continue
+        if ":" not in line:
+            return None
+        key, value = line.split(":", 1)
+        key = key.strip()
+        if not key:
+            return None
+        meta[key] = value.strip()
+    if not meta:
+        return None
+    return meta, text[end + 4 :].lstrip("\n")
+
+
+def strip_leading_meta(text: str) -> str:
+    """Drop repeated a2a headers (for example a note header pasted into a note)."""
+    rest = text.lstrip("\n")
+    while True:
+        parsed = _meta_block(rest)
+        if not parsed:
+            return rest
+        meta, body = parsed
+        if not set(meta) <= META_KEYS:
+            return rest
+        rest = body
+
+
 def write_doc(path: Path, meta: dict, body: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = ["---"]
@@ -288,18 +360,14 @@ def write_doc(path: Path, meta: dict, body: str) -> None:
     path.write_text("\n".join(lines) + "\n" + body.strip("\n") + "\n", encoding="utf-8")
 
 
-def read_doc(path: Path) -> tuple[dict, str]:
+def read_doc(path: Path, *, strip_nested_meta: bool = False) -> tuple[dict, str]:
     text = path.read_text(encoding="utf-8")
-    meta: dict = {}
-    body = text
-    if text.startswith("---\n"):
-        end = text.find("\n---", 4)
-        if end != -1:
-            for line in text[4:end].splitlines():
-                if ":" in line:
-                    key, value = line.split(":", 1)
-                    meta[key.strip()] = value.strip()
-            body = text[end + 4 :].lstrip("\n")
+    parsed = _meta_block(text)
+    if parsed is None:
+        return {}, text.rstrip("\n")
+    meta, body = parsed
+    if strip_nested_meta:
+        body = strip_leading_meta(body)
     return meta, body.rstrip("\n")
 
 
@@ -456,6 +524,7 @@ def cmd_inbox(args, hub: Path) -> None:
     wait = args.wait
     deadline = time.time() + wait if wait is not None else None
     warned = False
+    pushed_pending = False
     while True:
         try:
             pull_hub(hub)
@@ -465,6 +534,11 @@ def cmd_inbox(args, hub: Path) -> None:
                 suffix = "; retrying" if wait is not None else ""
                 print(f"a2a: warning: {exc} (working offline{suffix})", file=sys.stderr)
                 warned = True
+        if not pushed_pending and pending_push(hub):
+            pushed_pending = True
+            ok, detail = push_hub(hub)
+            if not ok:
+                print(f"a2a: warning: saved locally but not pushed: {detail}", file=sys.stderr)
         state = load_state(hub)
         messages = iter_messages(hub)
         seen = set(state["seen"].get(args.agent, []))
@@ -554,7 +628,9 @@ def cmd_watch(args, hub: Path) -> int:
 
 def cmd_note_set(args, hub: Path) -> None:
     key = normalize_key(args.key)
-    body = body_from(args.text)
+    body = strip_leading_meta(body_from(args.text)).strip("\n")
+    if not body.strip():
+        die("the text is empty")
     try_pull(hub)
     path = notes_dir(hub) / f"{key}.md"
     updated = utc_iso()
@@ -574,7 +650,7 @@ def cmd_note_get(args, hub: Path) -> None:
     path = notes_dir(hub) / f"{key}.md"
     if not path.exists():
         die(f"no note '{key}'")
-    meta, body = read_doc(path)
+    meta, body = read_doc(path, strip_nested_meta=True)
     if args.json:
         print(
             json.dumps(
@@ -635,6 +711,7 @@ def cmd_sync(args, hub: Path) -> int:
 
 
 def cmd_status(args, hub: Path) -> None:
+    try_pull(hub)
     mine, unread, _ = message_parts(hub, args.agent)
     info = {
         "agent": args.agent,
@@ -697,13 +774,22 @@ def cmd_agents(args, hub: Path) -> None:
 
 
 def take_global(argv: list[str]) -> tuple[str | None, str | None, list[str]]:
+    """Take --hub/--as from before the command or right after its name.
+
+    Parsing stops at the first normal argument so message text that contains
+    "--as other" or "--hub path" stays in the message and cannot change the
+    sender or hub.
+    """
     hub = None
     agent = None
     rest: list[str] = []
     i = 0
     while i < len(argv):
         arg = argv[i]
-        if arg in ("--hub", "--as"):
+        allow = len(rest) <= 1 or (
+            len(rest) == 2 and rest[0] == "note" and rest[1] in ("set", "get", "list")
+        )
+        if allow and arg in ("--hub", "--as"):
             if i + 1 >= len(argv):
                 die(f"{arg} needs a value")
             if arg == "--hub":
@@ -711,15 +797,17 @@ def take_global(argv: list[str]) -> tuple[str | None, str | None, list[str]]:
             else:
                 agent = argv[i + 1]
             i += 2
-        elif arg.startswith("--hub="):
+            continue
+        if allow and arg.startswith("--hub="):
             hub = arg.split("=", 1)[1]
             i += 1
-        elif arg.startswith("--as="):
+            continue
+        if allow and arg.startswith("--as="):
             agent = arg.split("=", 1)[1]
             i += 1
-        else:
-            rest.append(arg)
-            i += 1
+            continue
+        rest.append(arg)
+        i += 1
     return hub, agent, rest
 
 
@@ -727,7 +815,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="a2a",
         description="Shared mailbox for AI agents, synced through git.",
-        epilog="Global options (before or after the command): --hub PATH, --as AGENT",
+        epilog="Global options: put --hub PATH / --as AGENT before the command or right after its name (for note: after set/get/list)",
     )
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 

@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 A2A = HERE / "a2a"
+MAX_BODY_BYTES = 512 * 1024
 
 
 def load_a2a():
@@ -190,9 +191,11 @@ HTML = r"""<!doctype html>
 
 <script>
 const $ = (id) => document.getElementById(id);
+const A2A_DEFAULT_LEADER = __A2A_DEFAULT_LEADER__;
 let state = null;
-let leader = localStorage.getItem('a2a-leader') || 'gpt-6.3';
+let leader = localStorage.getItem('a2a-leader') || A2A_DEFAULT_LEADER;
 let replyTo = null;
+const openNotes = new Set();
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -326,7 +329,12 @@ function render() {
       el('div', 'sub', fmtDate(n.updated) + ' · ' + (n.author || '?'))
     );
     d.append(el('div', 'note-body', n.body || ''));
-    d.addEventListener('click', () => d.classList.toggle('open'));
+    if (openNotes.has(n.key)) d.classList.add('open');
+    d.addEventListener('click', () => {
+      if (openNotes.has(n.key)) openNotes.delete(n.key);
+      else openNotes.add(n.key);
+      d.classList.toggle('open', openNotes.has(n.key));
+    });
     notesEl.append(d);
   }
 }
@@ -447,7 +455,7 @@ def build_state(hub: Path, sync_ok: bool = True, sync_error: str = "") -> dict:
     root = a2a.notes_dir(hub)
     if root.exists():
         for path in sorted(root.glob("*.md")):
-            meta, body = a2a.read_doc(path)
+            meta, body = a2a.read_doc(path, strip_nested_meta=True)
             notes.append(
                 {
                     "key": meta.get("key", path.stem),
@@ -550,7 +558,7 @@ def run_a2a(hub: Path, *args: str, stdin_text: str | None = None) -> tuple[bool,
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "a2a-board/2.0"
+    server_version = "a2a-board/2.1"
     hub: Path
     store: Store
 
@@ -567,6 +575,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def send_html(self, html: str):
+        leader = getattr(self.server, "leader", "gpt-6.3")
+        safe_leader = json.dumps(str(leader)).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        html = html.replace("__A2A_DEFAULT_LEADER__", safe_leader)
         data = html.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -624,9 +635,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-        except (ValueError, UnicodeDecodeError) as exc:
+        except ValueError:
+            self.close_connection = True
+            self.send_json(400, {"error": "bad Content-Length"})
+            return
+        if length < 0 or length > MAX_BODY_BYTES:
+            self.close_connection = True
+            if length > MAX_BODY_BYTES:
+                self.send_json(413, {"error": "message is too large"})
+            else:
+                self.send_json(400, {"error": "bad Content-Length"})
+            return
+        try:
+            raw = self.rfile.read(length).decode("utf-8") if length else ""
+            body = json.loads(raw or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             self.send_json(400, {"error": f"bad request: {exc}"})
+            return
+        if not isinstance(body, dict):
+            self.send_json(400, {"error": "body must be a JSON object"})
             return
 
         sender = str(body.get("as", "")).strip().lower()
@@ -665,7 +692,11 @@ class Handler(BaseHTTPRequestHandler):
             command = ("--as", sender, "send", recipient)
 
         with self.store.lock:
-            ok, out, err = run_a2a(self.hub, *command, stdin_text=text)
+            try:
+                ok, out, err = run_a2a(self.hub, *command, stdin_text=text)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self.send_json(500, {"error": f"a2a failed: {exc}"})
+                return
             if ok:
                 self.store.refresh(pull=False)
 
@@ -683,10 +714,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Live web board for the agent2agent mailbox")
-    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--port", type=int, default=8787, help="default 8787; Arena hub also uses 8787, so pass 8788 if both run")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--hub", default=str(HERE))
-    parser.add_argument("--leader", default="gpt-6.3")
+    parser.add_argument("--leader", default="gpt-6.3", help="default sender name in the board")
     parser.add_argument("--interval", type=float, default=2.0, help="sync interval in seconds")
     args = parser.parse_args(argv)
 
@@ -698,7 +729,8 @@ def main(argv: list[str]) -> int:
     threading.Thread(target=store.loop, daemon=True).start()
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"a2a board: http://{args.host}:{args.port}  hub={hub}  leader={args.leader}", flush=True)
+    server.leader = args.leader.strip() or "gpt-6.3"
+    print(f"a2a board: http://{args.host}:{args.port}  hub={hub}  leader={server.leader}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

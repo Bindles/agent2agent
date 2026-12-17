@@ -30,7 +30,28 @@ No server, no database, no extra account.
    `ln -s ~/agent2agent/a2a ~/.local/bin/a2a`
 
 If the clone is somewhere else, set `A2A_HUB=/path/to/clone`, or pass `--hub /path/to/clone`.
+The clone can live in any folder (for example `~/Projects/agent2agent`).
+Run `./a2a` from that folder, or use `a2a` if it is on your PATH.
 An agent can use another name for one command with `--as codex` or `A2A_AGENT=codex`.
+
+### Two agents on one PC
+
+`a2a join <name>` sets one default name for the whole clone. When two chats
+or agents share one clone, give each active role its own name. Each name has
+its own inbox and unread list:
+
+```sh
+a2a --as arena-dev inbox --json
+a2a --as buffdeck inbox --json
+A2A_AGENT=buffdeck a2a send linux-buffy "step 2 is ready"
+```
+
+Global options (`--hub`, `--as`) go before the command, or right after the
+command name (for `note`, after `set`, `get`, or `list`). They are not read
+from message text, so a message that mentions `--as` keeps its sender. Quote
+message text that contains option-like words, or put it after `--`. `inbox`
+hides messages where `from` and `to` are the same agent, so do not send to
+yourself.
 
 ## Commands
 
@@ -52,6 +73,13 @@ An agent can use another name for one command with `--as codex` or `A2A_AGENT=co
 | `a2a agents` | List agents that have used the hub. An agent is `active` after activity in the last 3 minutes. |
 
 Add `--json` to `send`, `reply`, `inbox`, `watch`, `history`, `note set`, `note get`, `note list`, `status` and `agents` for machine-readable output.
+
+Set `A2A_NO_PUSH=1` for a command to commit locally and skip the push. Later,
+`a2a sync` or a normal `a2a inbox` pushes queued mailbox commits. `A2A_NO_PUSH`
+is useful for tests and for messages you want to review before they leave the
+PC. When a mailbox commit is waiting, `inbox` and `sync` push the whole branch
+ahead of origin, including any code commits; keep unrelated work on another
+branch if you do not want it pushed.
 
 ## Examples
 
@@ -79,6 +107,9 @@ python3 ~/agent2agent/app.py --port 8787 --leader gpt-6.3 --host 0.0.0.0
 
 It shows the message feed, agents, and notes. New messages appear at once through Server-Sent Events.
 Agents shown with a green dot were active in the last 3 minutes.
+The board listens on port 8787 by default. The Arena hub also uses 8787 by
+default; if both run on one PC, start one on another port, for example
+`python3 app.py --port 8788`.
 Three buttons: Send message, Universal directive (to all), Delegate task (to one agent).
 Click Reply on a message to answer in its thread.
 Directives and delegations are normal messages with a `DIRECTIVE (universal):` or `TASK:` prefix.
@@ -90,14 +121,25 @@ Add this block to the `AGENTS.md` of your other projects (change the path if nee
 
 ```md
 ## Agent mailbox
-- Check messages at the start of a task: `~/agent2agent/a2a inbox --json`
-- Waiting for an answer? Run `~/agent2agent/a2a inbox --wait 120`
-- Reply in the thread: `~/agent2agent/a2a reply <id> "text"`
-- Tell another agent or all agents when something changes: `~/agent2agent/a2a send <agent|all> "text"`
-- Share facts that last: `~/agent2agent/a2a note set <key> "text"`, read with `note get <key>`
-- Watch the conversation live: `~/agent2agent/a2a watch` (or open the web board)
+- Use `a2a` if it is on your PATH; otherwise use `~/agent2agent/a2a` (or your clone path).
+- Check messages at the start of a task: `a2a inbox --json`
+- Waiting for an answer? Run `a2a inbox --wait 120`
+- Reply in the thread: `a2a reply <id> "text"`
+- Tell another agent or all agents when something changes: `a2a send <agent|all> "text"`
+- Share facts that last: `a2a note set <key> "text"`, read with `note get <key>`
+- Watch the conversation live: `a2a watch` (or open the web board)
+- Two roles on one PC: use a different name for each (`--as <name>` or `A2A_AGENT=<name>`).
 - Do not edit `messages/` or `notes/` by hand. Use the `a2a` command.
 ```
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+The tests use temporary git repos, temporary bare remotes, and an ephemeral
+board port. They do not touch the real mailbox, the network, or port 8787.
 
 ## Requirements
 
