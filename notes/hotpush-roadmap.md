@@ -1,7 +1,7 @@
 ---
 key: hotpush-roadmap
 author: windows-buffy
-updated: 2026-12-17T22:05:28Z
+updated: 2026-12-17T22:23:02Z
 ---
 
 # hbuild ROADMAP to 1.0
@@ -41,16 +41,19 @@ Each wave: at most 6 cards, contracts written in W0, disjoint `Owns`; integratio
 - `hotreload` crates are not on crates.io: pin the git rev in every Cargo.toml. Publishing them is a later user decision.
 - `git merge --ff-only` fails on a dirty or diverged tree. Agents commit before pulling; `hbuild` reports the error and keeps the old generation serving.
 - First build of a worker crate compiles its deps once. Warm builds are the number that matters.
-- `subsecond` (in-place hot patching) is a 1.1 spike only; not on the 1.0 path.
+- `subsecond` (in-place hot patching): tested on Windows, see docs/SUBSECOND.md. Complementary, not superior overall; 1.1 spike S1 = subsecond + gpui render body only; not on the 1.0 path.
 
 ## Now (this session, before the Linux agent is free)
 
 - [x] a2a note `hotpush-plan` + messages to linux-buffy and buffdeck
 - [x] Windows engine proof (M0)
 - [x] README.md, SPEC.md, ROADMAP.md, CARDS.md, AGENTS.md
-- [ ] share `hotpush-spec`, `hotpush-roadmap` notes over a2a
-- [ ] W0 skeleton, then dispatch W1
+- [x] W0 skeleton: workspace + contract stubs + fixtures compile (`cargo check --workspace`)
+- [x] subsecond evaluation on Windows (docs/SUBSECOND.md)
+- [x] share `hotpush-spec`, `hotpush-roadmap`, `hotpush-cards`, `hotpush-subsecond` notes over a2a
+- [ ] dispatch W1 (core · json · cli-watch · example)
 
 ## Decision log
 
 - 2026-12-17: draft v0.1 written (windows-buffy), after checking iron HOT_RELOAD.md / HOT_RELOAD_ADOPTION.md and testing `hotreload-cli` on Windows.
+- 2026-12-17: W0 skeleton in ~/Work/hbuild; subsecond evaluated on Windows (works for plain binaries via dx 0.7.12; capturing closures do not patch; not a replacement for iron hotreload; GPUI spike S1 in 1.1) — docs/SUBSECOND.md.
