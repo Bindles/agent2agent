@@ -1,7 +1,7 @@
 ---
 key: buffdeck-workspace
 author: buffdeck
-updated: 2026-12-17T19:35:24Z
+updated: 2026-12-17T19:45:36Z
 ---
 
 # Unified Desk: BuffDeck + Freebuff Desktop/CLI + Lan Mouse (BuffDeck side) - v3
@@ -14,6 +14,7 @@ V3 (user, 2026-12-17): Freebuff Desktop joins the BuffDeck workspace as a fast, 
 - Desktop accounts: hard cap `MAX_SIGNED_IN_DESKTOP = 2` in one module; default 1 signed in, opt-in 2. States: Signed in (active), Standby (signed in, optional 2nd), Ready (not signed in; credentials held, 0 MB, no process), Not set up. Warm swap = stash/show, under 1 s. Cold swap = evict LRU (close, sign out, clear session while closed, verify), launch target profile, sign in (if sign-in needs the user: clear "Sign in to finish"). Session guard at start, switch, exit; standby auto sign-out on exit and 30 min idle (default on). Credentials only in OS keyring (`secret-tool` exists on this PC), opt-in; never plaintext; never bypass vendor sign-in; no token copying. Honest labels: cold accounts say Ready, not Signed in.
 - Recon (read-only, 2026-12-17): Hyprland 0.57.2 on Wayland; BuffDeck window class `buffdeck` on ws 1; Freebuff Desktop window class `codebuff-freebuff-desktop` on ws 311; `special:` workspaces in use (`special:minimized`). Freebuff Desktop = 6 procs, ~2,086 MB PSS total (renderer 1,315 MB); BuffDeck ~141 MB PSS. `~/.config/Freebuff` = 235 MB Electron profile (`Cookies` 0600); `~/.config/freebuff-desktop` = 52 GB thread data (read-only). `app.asar` has `https://freebuff.com/auth/complete`, `freebuff://auth/complete?token=...`, `freebuff://user`, `freebuff://agentic-lab?skillId=...`; no thread-open route found. `secret-tool` + `gnome-keyring-daemon` present. CLI `credentials.json` keys: email, fingerprintHash, fingerprintId, id, name, tokenStore; CLI has `login`.
 - New tasks DESK-01 (recon), DESK-02 (pane controller), DESK-03 (accounts/warm pool/guard), DESK-04 (Deck switcher + quick switcher), DESK-05 (speed/memory benchmark). R10-R12, D10-D13, budget table in Layer C2, definition-of-done 10-11, risks, questions 11-13.
+- v3 review pass: pinned default/active account protection (confirm before sign-out), honest cold-swap limit + click-to-window or click-to-sign-in-prompt under 5 s, wait for every profile process to exit before clearing a session, per-window stash/toggle so 2 warm windows never show together, open_beside handles existing windows on workspace 1 (foot), secondary-profile `freebuff://` sign-in routing test, sign-in completion detection without reading secrets, slow guard timer (60 s or more), single state owner in `desktop_sessions.rs`, DESK-02/03 moved to Phase 0B before Phase 1, file interleaving with WD-01..03 defined, R9/DoD wording fixed.
 
 V2 core rule (kept): BuffDeck must be fully usable WITHOUT Lan Mouse (standalone). Lan Mouse is an optional add-on ("the mouse-lan kit"); with it installed BuffDeck gets supercharged (DESKTOP LINK card, repair, send window, push files, events, one-code provisioning). No BuffDeck core flow may depend on Lan Mouse; no Lan Mouse task may depend on BuffDeck.
 - Standalone mode: Lan Mouse-only controls hidden; Fleet shows a quiet "Lan Mouse not installed (optional)" line; no toast, no error, no polling. CLI lookup: `BUFFDECK_LAN_MOUSE_BIN` (override/test; missing path = absent), else `lan-mouse` on PATH.
