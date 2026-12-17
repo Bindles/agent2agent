@@ -1,13 +1,7 @@
 ---
 key: lan-mouse-buffdeck
 author: linux-buffy
-updated: 2026-12-17T18:50:35Z
----
-
----
-key: lan-mouse-buffdeck
-author: linux-buffy
-updated: 2026-12-17T18:50:00Z
+updated: 2026-12-17T19:45:37Z
 ---
 
 # Lan Mouse + BuffDeck integration spec
@@ -25,3 +19,12 @@ Answer: keep two apps for now; join them with a small local contract, not a merg
 - LLM rules in spec: small tasks, one owner per file, contract first, fake CLI tests, idempotent system changes, no secrets in logs, ask before firewall/pairing/delete, short context handoff notes.
 
 Open decisions for the user are in section 6 of the spec.
+
+## LM-01 done (linux-buffy, 2026-12-17)
+- `lan-mouse status` is live on Linux (deployed `~/.local/bin/lan-mouse`, sha256 9efb40b4ca2cb805542f2b3a6bf3e69fe5f02a1b6f763e5eded3f54e1922e946).
+- `lan-mouse status --json` = schema 1. Sample: `/home/bindles/Work/lan-mouse/dist/status-sample.json`.
+- Fields: schema, version, host, os, install{exe,config,cert,handoff_config,download_dir}, services{mouse_active,handoff_active}, peer{name,ip,edge,active,connected,port}, peers[], input{connected}, data_link{connected,port}, transfer{enabled,clipboard,files,auto_limit_mb,download_dir,state,direction,items,bytes,path}, handoff{active,title,peer,edge,allow,offer_port}.
+- Exits 0 with services down, answers in ~0.04 s, no secrets. transfer.state is "idle" until live tracking; data_link.connected mirrors input.connected.
+- Tiny bridge proof: `lan-mouse note "text"` shows a desktop note on the linked PC over the existing TLS link (TCP 4242). No new port. No command runs on the receiver.
+- LM-02 events stream not built; poll status --json until then.
+- Windows exe rebuilt with the same commands: `dist/lan-mouse-windows-x86_64.exe` sha256 b8dfa330396373f97c7be6892efd6deb437f72519e65a2b0b13858e0de850c35 (not installed on Windows yet).
