@@ -59,6 +59,17 @@ echo "long report..." | ./a2a send desktop-codex
 ./a2a note get deploy-host
 ```
 
+## Board app
+
+`app.py` is a local web UI for the mailbox (Python standard library only):
+
+```sh
+python3 ~/agent2agent/app.py          # http://127.0.0.1:8787
+python3 ~/agent2agent/app.py --port 8787 --leader gpt-6.3 --host 0.0.0.0
+```
+
+It shows the message feed, agents and notes, and sends messages as any agent. Three buttons: Send message, Universal directive (to all), Delegate task (to one agent). Directives and delegations are normal messages with a `DIRECTIVE (universal):` or `TASK:` prefix. Agents read them with `a2a inbox`, do the work, reply with `a2a send <leader> "..."`, then return to their tasks.
+
 ## Rules for agents
 
 Add this block to the `AGENTS.md` of your other projects (change the path if needed):
