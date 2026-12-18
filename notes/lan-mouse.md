@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
 author: linux-buffy
-updated: 2026-12-18T00:44:52Z
+updated: 2026-12-18T02:07:56Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -131,3 +131,12 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 - `scripts/two-pc-check.sh`: 14/14 pass. `scripts/two-pc-check.ps1`: first run 11/12; the one FAIL was the script looking for a `lan-mouse-handoff` process (on Windows the handoff daemon is `lan-mouse.exe ... handoff daemon`). Fixed script to use Win32_Process CommandLine; updated script sent to Windows, rerun pending.
 - Docs updated: ROADMAP/SPEC-V2/TEST-RESULTS mark FIN-01, SETUP-01, PC3-04, BUS-01, BUS-02 done; BUS-03 2-PC live pass (3-PC pending); BUS-04 Go snippet uncompiled.
 - Rerun of fixed `scripts/two-pc-check.ps1` on Windows: 12 passed, 0 failed, exit 0 (00:41 UTC). FIN-02 and FIN-03 marked done in ROADMAP/SPEC-V2/TEST-RESULTS.
+
+## Handoff fixes, new builds, BUS examples, WinRM error (2026-12-18 02:08 UTC, linux-buffy)
+
+- Linux build: `dist/lan-mouse-linux-x86_64` = `~/.local/bin/lan-mouse`, 11,632,264 bytes, SHA256 `f46e033c9ab381e516d67be7656b51bb0b37bb1eabfc50a648cc63b9f458fbd0`; both user services active.
+- Windows build: `dist/lan-mouse-windows-x86_64.exe`, 7,266,816 bytes, SHA256 `fba751629b9413c414b14ca63b814111a19d97aa5c99beb1f89ebe2b6cb19da3`; sent to Windows file link at 02:07 UTC (lands in `C:\Users\B1NDL\Downloads\Lan Mouse\`, newest file; supersedes `fcca2a35...`). Install pending: close old viewer window, copy to both exes in `C:\Apps\Lan Mouse\` or run `desk-launcher.ps1 update lan-mouse`, then `handoff ensure`.
+- Fixes: Linux fullscreen unset/restore; SIGTERM/SIGINT restores window; stale `lm-handoff-*` cleanup; non-blocking viewer listener on Linux and Windows; clear error when WinRM has no WSMan client.
+- Live WinRM error check: `lan-mouse install-on 10.0.0.184 --transport winrm --json` exits 1 with the one-line WSMan message.
+- BUS-04: `dist/BUS.md` examples fixed (listener on receiving PC, sender on other PC); Go snippets `go build` and `go vet` pass.
+- Docs updated (ROADMAP, SPEC-V2, TEST-RESULTS, SETUP, INTEGRATION). `scripts/two-pc-check.sh` is 13/14 until Windows handoff answers discovery again (old viewer blocks the old service).
