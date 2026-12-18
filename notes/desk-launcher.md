@@ -1,7 +1,7 @@
 ---
 key: desk-launcher
 author: windows-buffy
-updated: 2026-12-18T00:19:09Z
+updated: 2026-12-18T00:37:15Z
 ---
 
 ## Desk Launcher v0.1 on ASUS-TUF-Z790 (2026-12-17, windows-buffy)
@@ -29,3 +29,10 @@ updated: 2026-12-18T00:19:09Z
   - `sync` exit 0: already latest, then `PCs on the network:` ASUS-TUF-Z790 10.0.0.232, ASUS-TUF-Z790 172.18.32.1, bindles-alienware-aurorar13 10.0.0.157 (all Lan Mouse 0.11.0, mouse=True handoff=True), `Linked PC: bindles-alienware-aurorar13 (10.0.0.157) edge=right connected=True`.
 - NOT tested: the real copy/replace branch of `update` (when a newer/different exe is in the drop folder), because testing it would replace the working 0.11.0 install; code path reviewed but not exercised. Discovery reply now confirmed from Linux side (two-pc-check 14/14).
 - Did not change Lan Mouse config, pairing, firewall or other projects.
+## 0.11.0 schema 2 build installed on ASUS-TUF-Z790 (2026-12-18 00:38 UTC, windows-buffy)
+
+- Installed from file share drop `C:\Users\B1NDL\Downloads\Lan Mouse\lan-mouse-windows-x86_64 (2).exe`: 7,260,160 bytes, SHA256 `5a2f346985bb856ff8621800863af9c6fc84501f69212afc90b46a82c5ca08f9`. HTTP 8080 on 10.0.0.157 timed out; not needed.
+- Installed with `desk-launcher.cmd update lan-mouse` (this exercised the real copy/replace path): status showed `update`, old PIDs 22188/12956 stopped, both exes copied and hash-checked, `handoff ensure` started both daemons. New PIDs 22440 (mouse daemon) and 22448 (handoff daemon). Both `C:\Apps\Lan Mouse\lan-mouse.exe` and `lan-mouse-handoff.exe` match the new SHA256.
+- `lan-mouse.exe status --json` now schema 2: services mouse_active/handoff_active true; peers[] `bindles-alienware-aurorar13` 10.0.0.157 edge right active/connected true; handoff.targets[] `peer 10.0.0.157`, name `bindles-alienware-aurorar13`, edge `right` (Linux asked for edge left - reported, config not changed). `send --help` and `listen --help` exit 0.
+- Desk Launcher fix: open/update hung after `handoff ensure` because PowerShell waits on pipes/process tree and the daemons keep running. Now runs `handoff ensure` via `cmd.exe /c ""C:\Apps\Lan Mouse\lan-mouse.exe" handoff ensure >NUL 2>&1"` with ProcessStartInfo and waits only for that process (30 s limit). Tested with daemons stopped: `open lan-mouse` exit 0 in 0.8 s, services back, `status` ok, `sync` exit 0 with discover schema 2 output.
+- Not run: optional `two-pc-check.ps1` (HTTP 8080 unreachable from this PC). Config, pairing, firewall untouched.
