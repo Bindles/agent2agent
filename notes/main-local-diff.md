@@ -1,7 +1,7 @@
 ---
 key: main-local-diff
 author: linux-buffy
-updated: 2026-12-18T07:57:39Z
+updated: 2026-12-18T08:29:28Z
 ---
 
 diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
@@ -36,10 +36,10 @@ index 2e1255a..a424863 100644
      name: End-to-end checks
      runs-on: ubuntu-latest
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 0fa1725..228fbba 100644
+index 0fa1725..8785490 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -5,10 +5,57 @@ All notable changes to BuffDeck are listed in this file.
+@@ -5,10 +5,64 @@ All notable changes to BuffDeck are listed in this file.
  The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
  release tags use semantic versioning (`vX.Y.Z`).
  
@@ -76,6 +76,13 @@ index 0fa1725..228fbba 100644
  
  ### Added
  
++- Design pass: the top bar shows a quiet **BRAIN** chip on every screen while
++  the brain is on or night mode is active (state, account, pending tasks and
++  unread mail; click opens the brain dialog); History shows one calm empty
++  state when there are no chats yet; the rail labels are larger and easier to
++  read; the app background has a soft vertical wash.
++- Fixed CONFIG cards being clipped in the scroll area (cards and page headers
++  no longer shrink in flex columns).
 +- Autonomous powerhouse wave: away and night mode auto-dispatch pending tasks
 +  to idle signed-in accounts (at most once per 15 s, skips tasks with 3
 +  tries, prompt includes recent project memory); closing a task writes a
@@ -97,7 +104,7 @@ index 0fa1725..228fbba 100644
  - Prompt recovery for lost or removed queues: prompts that leave a queue without
    being sent (CLEAR, DELETE, tab close, STOP) are saved in
    `prompt_queue_recovery.json` and can be restored. The **PROMPTS** screen
-@@ -158,6 +205,62 @@ release tags use semantic versioning (`vX.Y.Z`).
+@@ -158,6 +212,62 @@ release tags use semantic versioning (`vX.Y.Z`).
    CLEAR OLD (`control::tests`), plus the threads and teams modules, the
    instance lock (7), the restore file (3), the delivery mailbox (9), delivery
    decisions, typed log states, and small-log PID lookups.
@@ -1254,7 +1261,7 @@ index 0000000..f5116e2
 +- Run the card's check before you mark it done; keep `cargo test` green.
 +- Do not push, reset or deploy without the user's OK.
 diff --git a/scripts/e2e.sh b/scripts/e2e.sh
-index 778b7a1..2fe88b1 100755
+index 778b7a1..0a6c367 100755
 --- a/scripts/e2e.sh
 +++ b/scripts/e2e.sh
 @@ -1,7 +1,7 @@
@@ -1262,15 +1269,16 @@ index 778b7a1..2fe88b1 100755
  # BuffDeck end-to-end checks.
  #
 -# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all]   (default: all)
-+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all]   (default: all)
++# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all]   (default: all)
  #
  # Each suite runs the real debug binary (target/debug/buffdeck) under its own
  # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
-@@ -20,12 +20,22 @@
+@@ -20,12 +20,23 @@
  #   login    a logged-out tab signs in by itself (auto Enter, browser link, one toast)
  #   project-tools new-project checks (overlap + machine fit), ProjMap launch, send-to-pc via Lan Mouse clipboard
  #   ui       open each screen (incl. MESSAGES), take a grim screenshot, check the app is alive
 +#   narrow   open the main screens at 960x700, take a grim screenshot, check sizes
++#   tiny     open key screens at 420x800 (tiled window size), take a grim screenshot, check sizes
  #   threads  follow-ups stay in one thread; timeline; --with-context; @team broadcast
  #   restart  a pending message becomes dropped on restart; retry gets an answer
  #   lan      two instances on loopback: poll, ask both ways, busy pair, cancel,
@@ -1289,7 +1297,7 @@ index 778b7a1..2fe88b1 100755
  #
  # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
  set -u -o pipefail
-@@ -144,11 +154,14 @@ ensure_binary() {
+@@ -144,11 +155,14 @@ ensure_binary() {
    fi
  }
  
@@ -1306,7 +1314,30 @@ index 778b7a1..2fe88b1 100755
    XDG_RUNTIME_DIR="$d/run" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
      sway -c "$d/sway.conf" > "$d/sway.log" 2>&1 &
    SWAY_PID=$!
-@@ -583,20 +596,18 @@ suite_chats() {
+@@ -312,10 +326,11 @@ open(sys.argv[2], "w").write(json.dumps(d))
+ PY
+ }
+ 
+-check_png() { # check_png <file> <min-bytes>; prints "WxH, N bytes"
+-  python3 - "$1" "$2" <<'PY'
++check_png() { # check_png <file> <min-bytes> [min-w] [min-h]; prints "WxH, N bytes"
++  python3 - "$1" "$2" "${3:-640}" "${4:-480}" <<'PY'
+ import struct, sys
+ path, min_bytes = sys.argv[1], int(sys.argv[2])
++min_w, min_h = int(sys.argv[3]), int(sys.argv[4])
+ try:
+     data = open(path, "rb").read()
+ except OSError as e:
+@@ -325,7 +340,7 @@ if data[:8] != b"\x89PNG\r\n\x1a\n":
+ if len(data) < 24:
+     sys.exit("PNG is truncated")
+ w, h = struct.unpack(">II", data[16:24])
+-if w < 640 or h < 480:
++if w < min_w or h < min_h:
+     sys.exit(f"image is too small: {w}x{h}")
+ if len(data) < min_bytes:
+     sys.exit(f"image is only {len(data)} bytes (a blank screen compresses to about 1 KB)")
+@@ -583,20 +598,18 @@ suite_chats() {
      return 1
    fi
  
@@ -1332,7 +1363,7 @@ index 778b7a1..2fe88b1 100755
      if ! wait_in_list 20 "$D2/home" "$D2/cfg" -E "^  FULL-PC/a${s}  .*\[(idle|working)\]"; then
        dump_list "$D2/home" "$D2/cfg"
        fail "a$s primary chat did not become live"
-@@ -604,7 +615,7 @@ suite_chats() {
+@@ -604,7 +617,7 @@ suite_chats() {
      fi
    done
    local k folder
@@ -1341,7 +1372,7 @@ index 778b7a1..2fe88b1 100755
      folder="$D2/folder-$k"
      mkdir -p "$folder"
      if ! out="$(msg_cmd "$D2/home" "$D2/cfg" open-folder "$folder" 2>&1)"; then
-@@ -612,11 +623,10 @@ suite_chats() {
+@@ -612,11 +625,10 @@ suite_chats() {
        return 1
      fi
    done
@@ -1356,7 +1387,7 @@ index 778b7a1..2fe88b1 100755
      k=$((idx + 1))
      folder="$D2/folder-$k"
      if ! wait_log_grep "$D2/app.log" 15 "opened folder $folder in ${expect[$idx]} (open-folder)"; then
-@@ -626,16 +636,16 @@ suite_chats() {
+@@ -626,16 +638,16 @@ suite_chats() {
    done
    for i in $(seq 1 100); do
      n="$(wc -l < "$D2/cfg/fake-pids" 2>/dev/null | tr -d ' ')"
@@ -1378,7 +1409,7 @@ index 778b7a1..2fe88b1 100755
      IFS=: read -r acct pdir proj <<< "$spec"
      if [ "$acct" = "home" ]; then
        pdir="$D2/home/$pdir"
-@@ -651,9 +661,9 @@ suite_chats() {
+@@ -651,9 +663,9 @@ suite_chats() {
        return 1
      fi
    done
@@ -1391,7 +1422,7 @@ index 778b7a1..2fe88b1 100755
      fail "open-folder with a full chat pool did not fail cleanly"
      return 1
    fi
-@@ -672,16 +682,13 @@ suite_brain() {
+@@ -672,16 +684,13 @@ suite_brain() {
    mkdir -p "$D/work" "$D/other"
    start_sway "$D" || return 1
    seed_login "$D/home" "$D/cfg" "alpha"
@@ -1410,7 +1441,7 @@ index 778b7a1..2fe88b1 100755
      if ! wait_in_list 20 "$D/home" "$D/cfg" -E "^  BRAIN-PC/a${s}  .*\[(idle|working)\]"; then
        dump_list "$D/home" "$D/cfg"
        fail "a$s primary chat did not become live"
-@@ -827,8 +834,8 @@ PY
+@@ -827,8 +836,8 @@ PY
      return 1
    fi
  
@@ -1421,7 +1452,7 @@ index 778b7a1..2fe88b1 100755
    local k folder expect
    for k in 1 2 3; do
      folder="$D/other-$k"
-@@ -838,9 +845,9 @@ PY
+@@ -838,9 +847,9 @@ PY
        return 1
      fi
      case "$k" in
@@ -1434,7 +1465,7 @@ index 778b7a1..2fe88b1 100755
      esac
      if ! wait_log_grep "$D/app.log" 15 "opened folder $folder in $expect (open-folder)"; then
        fail "open-folder $k did not land in $expect (reserved brain tab check): $(grep -F 'open-folder' "$D/app.log" | tail -3 | tr '\n' '|')"
-@@ -2695,17 +2702,679 @@ PY
+@@ -2695,17 +2704,736 @@ PY
    return 0
  }
  
@@ -1805,6 +1836,63 @@ index 778b7a1..2fe88b1 100755
 +  return 0
 +}
 +
++suite_tiny() {
++  local D="$WORK/tiny"
++  mkdir -p "$D"
++  start_sway "$D" "420x800" || return 1
++  local screen info png main_pid
++  for screen in deck fleet history messages visual settings prompts stats; do
++    local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
++    mkdir -p "$h" "$c"
++    if [ "$screen" = "prompts" ] || [ "$screen" = "visual" ]; then
++      cat > "$c/prompt_queue.json" <<'JSON'
++{"version":1,"queues":[{"tab":0,"paused":false,"items":[{"id":1,"text":"audit the login flow and list the edge cases"},{"id":2,"text":"write the release notes"}]}]}
++JSON
++      cat > "$c/prompt_queue_recovery.json" <<'JSON'
++{"version":1,"items":[{"text":"polish the README snippets and commit locally","removed_at":1797359354597,"tab":"a1 chat 2","reason":"cleared","batch":2}]}
++JSON
++    fi
++    if [ "$screen" = "messages" ]; then
++      cat > "$c/messages.json" <<'JSON'
++{"log":[{"id":"mseed1","from":"TAB-PC/a1","target":"a2","preview":"first seeded prompt","state":"answered","note":"first seeded answer","at":1700000002000,"auto":true,"text":"first seeded prompt","target_raw":"a2","from_slot":0,"local_origin":true,"thread_id":"tseed-1","broadcast_id":"","created_ms":1700000000000}],"pending":[]}
++JSON
++    fi
++    launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
++    main_pid="$LAST_PID"
++    if ! wait_ctl "$c" 12; then
++      fail "tiny app did not start on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
++      return 1
++    fi
++    sleep 1.5
++    if ! kill -0 "$main_pid" 2>/dev/null; then
++      fail "tiny app exited on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
++      return 1
++    fi
++    png="$D/tiny-$screen.png"
++    if ! take_shot "$png"; then
++      fail "grim failed on tiny screen $screen"
++      return 1
++    fi
++    if ! info="$(check_png "$png" 5000 420 800 2>&1)"; then
++      fail "tiny screenshot for $screen is not usable: $info"
++      return 1
++    fi
++    case "$info" in
++      420x800*) ;;
++      *) fail "tiny screenshot for $screen is $info (want 420x800, ...)"; return 1 ;;
++    esac
++    printf '  %-9s %s\n' "$screen" "$info"
++    kill "$main_pid" 2>/dev/null || true
++    for _ in $(seq 1 30); do
++      kill -0 "$main_pid" 2>/dev/null || break
++      sleep 0.05
++    done
++    kill -9 "$main_pid" 2>/dev/null || true
++    wait "$main_pid" 2>/dev/null || true
++  done
++  return 0
++}
++
 +suite_link() {
 +  local D="$WORK/link"
 +  mkdir -p "$D/a/work" "$D/b/work"
@@ -2105,24 +2193,24 @@ index 778b7a1..2fe88b1 100755
  SUITE="${1:-all}"
  case "$SUITE" in
 -  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all) ;;
-+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all) ;;
++  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all) ;;
    -h|--help|help)
 -    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-+    sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
++    sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
      exit 0
      ;;
    *)
 -    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all)" >&2
-+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all)" >&2
++    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all)" >&2
      exit 2
      ;;
  esac
-@@ -2734,7 +3403,7 @@ run_suite() {
+@@ -2734,7 +3462,7 @@ run_suite() {
  
  T_START=$(now_ms)
  if [ "$SUITE" = "all" ]; then
 -  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle; do
-+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow threads restart lan lifecycle autonomy autopilot link coord claims; do
++  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autopilot link coord claims; do
      run_suite "$s"
    done
  else
@@ -2620,7 +2708,7 @@ index 5704f1f..33dfd1b 100644
      fn desktop_signed_in_counts_distinct_emails() {
          let base = std::env::temp_dir().join(format!("bd_limits_desk_{}", std::process::id()));
 diff --git a/src/app.rs b/src/app.rs
-index a9b15f7..383f739 100644
+index a9b15f7..4cd5a0f 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
@@ -3736,7 +3824,92 @@ index a9b15f7..383f739 100644
              bar = bar.child(
                  div()
                      .flex()
-@@ -7057,7 +7699,13 @@ impl AppView {
+@@ -7054,10 +7696,98 @@ impl AppView {
+ 
+         bar = bar.child(div().flex_1());
+ 
++        // Brain chip: one quiet status light for the autonomous brain, shown on
++        // every screen while the brain is on or night mode is active. Click
++        // opens the brain dialog.
++        let bs = self.control.brain_status();
++        let brain_enabled = bs.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
++        if brain_enabled || self.night_on {
++            let away = bs.get("away").and_then(|x| x.as_bool()).unwrap_or(false);
++            let sleeping = bs
++                .get("sleeping")
++                .and_then(|x| x.as_bool())
++                .unwrap_or(false);
++            let working = bs.get("working").and_then(|x| x.as_bool()).unwrap_or(false);
++            let alive = bs.get("alive").and_then(|x| x.as_bool()).unwrap_or(false);
++            let acct = bs
++                .get("account_label")
++                .and_then(|x| x.as_str())
++                .unwrap_or("a1")
++                .to_ascii_uppercase();
++            let tasks = bs
++                .get("tasks_pending")
++                .and_then(|x| x.as_u64())
++                .unwrap_or(0);
++            let mail = bs.get("mail_unread").and_then(|x| x.as_u64()).unwrap_or(0);
++            let (chip_color, off, state_word) = if self.night_on {
++                (p.amber, false, "NIGHT")
++            } else if away {
++                (p.amber, false, if sleeping { "IDLE" } else { "AWAY" })
++            } else if working {
++                (p.lime, false, "WORKING")
++            } else if alive {
++                (p.cyan, false, "READY")
++            } else {
++                (p.muted, true, "STANDBY")
++            };
++            let mut chip = div()
++                .id("brain-chip")
++                .h(px(28.))
++                .px(px(10.))
++                .rounded(px(8.))
++                .flex()
++                .items_center()
++                .gap_1()
++                .cursor_pointer()
++                .border_1()
++                .bg(if off {
++                    hx(p.bg_deep)
++                } else {
++                    hxa(chip_color, 0.10)
++                })
++                .border_color(if off {
++                    hx(p.border)
++                } else {
++                    hxa(chip_color, 0.45)
++                })
++                .hover(|s| s.bg(hxa(chip_color, 0.16)))
++                .font_family(FONT_MONO)
++                .font_weight(FontWeight::SEMIBOLD)
++                .text_size(px(9.5))
++                .text_color(hx(if off { p.muted } else { chip_color }))
++                .child(icon(IconName::Sparkles, chip_color, 13.))
++                .child(if compact {
++                    "BRAIN".to_string()
++                } else {
++                    format!("BRAIN {} · {}", acct, state_word)
++                })
++                .on_click(cx.listener(|this, _, window, cx| this.open_brain_dialog(window, cx)));
++            if !compact {
++                if tasks > 0 {
++                    chip = chip.child(pill(
++                        format!("{} TASK{}", tasks, if tasks == 1 { "" } else { "S" }),
++                        chip_color,
++                        0.12,
++                        chip_color,
++                    ));
++                }
++                if mail > 0 {
++                    chip = chip.child(pill(format!("{} MAIL", mail), p.violet, 0.12, p.violet));
++                }
++            }
++            bar = bar.child(chip);
++        }
++
          let toast_el: Option<Div> = match &self.toast {
              Some((msg, color, ts)) if now - ts < 7000 => Some(
                  div()
@@ -3751,7 +3924,7 @@ index a9b15f7..383f739 100644
                      .h(px(30.))
                      .px(px(12.))
                      .rounded(px(8.))
-@@ -7082,6 +7730,17 @@ impl AppView {
+@@ -7082,6 +7812,17 @@ impl AppView {
          }
  
          let night_on = self.night_on;
@@ -3769,7 +3942,7 @@ index a9b15f7..383f739 100644
          bar = bar.child(
              div()
                  .id("night-chip")
-@@ -7110,33 +7769,35 @@ impl AppView {
+@@ -7110,33 +7851,35 @@ impl AppView {
                      if night_on { p.amber } else { p.muted },
                      13.,
                  ))
@@ -3829,7 +4002,35 @@ index a9b15f7..383f739 100644
          bar
      }
  
-@@ -7234,7 +7895,71 @@ impl AppView {
+@@ -7169,9 +7912,9 @@ impl AppView {
+         div()
+             .id(format!("rail-{}", nav.idx()))
+             .relative()
+-            .w(px(46.))
+-            .h(px(46.))
+-            .rounded(px(11.))
++            .w(px(48.))
++            .h(px(50.))
++            .rounded(px(12.))
+             .flex()
+             .flex_col()
+             .items_center()
+@@ -7188,12 +7931,12 @@ impl AppView {
+                 this.nav = nav;
+                 cx.notify();
+             }))
+-            .child(icon(nav.icon(), if active { accent } else { p.muted }, 17.))
++            .child(icon(nav.icon(), if active { accent } else { p.muted }, 18.))
+             .child(
+                 div()
+                     .font_family(FONT_MONO)
+                     .font_weight(FontWeight::SEMIBOLD)
+-                    .text_size(px(7.5))
++                    .text_size(px(8.5))
+                     .text_color(hx(if active { accent } else { p.muted }))
+                     .child(nav.label()),
+             )
+@@ -7234,7 +7977,71 @@ impl AppView {
              .bg(hx(p.bg_deep))
              .border_r_1()
              .border_color(hx(p.border))
@@ -3842,8 +4043,8 @@ index a9b15f7..383f739 100644
 +                let mut more = div()
 +                    .id("rail-more")
 +                    .relative()
-+                    .w(px(46.))
-+                    .h(px(34.))
++                    .w(px(48.))
++                    .h(px(38.))
 +                    .rounded(px(9.))
 +                    .flex()
 +                    .flex_col()
@@ -3902,7 +4103,21 @@ index a9b15f7..383f739 100644
              .child(div().flex_1())
              .child(
                  div()
-@@ -7530,7 +8255,7 @@ impl Render for AppView {
+@@ -7462,7 +8269,12 @@ impl Render for AppView {
+             .size_full()
+             .flex()
+             .flex_col()
+-            .bg(hx(p.bg))
++            // Soft vertical wash: a little lighter at the top, calm at the base.
++            .bg(linear_gradient(
++                180.,
++                linear_color_stop(hsa(theme::mix(p.bg, p.panel, 0.55), 1.0), 0.0),
++                linear_color_stop(hsa(p.bg, 1.0), 0.55),
++            ))
+             .text_color(hx(p.text))
+             .font_family(FONT_UI)
+             .text_size(px(13.))
+@@ -7530,7 +8342,7 @@ impl Render for AppView {
  mod tests {
      use super::{
          MsgOutcome, MsgTarget, RouteAccount, RoutePeer, Routes, log_settings_error,
@@ -3911,7 +4126,7 @@ index a9b15f7..383f739 100644
      };
  
      #[test]
-@@ -7714,4 +8439,16 @@ mod tests {
+@@ -7714,4 +8526,16 @@ mod tests {
          assert!(targets[0].live && targets[0].working && !targets[0].remote);
          assert!(targets[1].remote && !targets[1].live);
      }
@@ -5461,10 +5676,10 @@ index 3a7204c..2f085bf 100644
  /// PID of a live BuffDeck that holds `instance.lock`, if any.
 diff --git a/src/claims.rs b/src/claims.rs
 new file mode 100644
-index 0000000..078e3b9
+index 0000000..e939ff5
 --- /dev/null
 +++ b/src/claims.rs
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,338 @@
 +//! Shared file claims with expiry: one agent claims a file path before it
 +//! edits, and another agent sees who holds it. Claims expire on their own so a
 +//! dead agent never blocks work for long. Local file plus the control/helper
@@ -5540,12 +5755,8 @@ index 0000000..078e3b9
 +        .chars()
 +        .take(MAX_CLAIM_CHARS.saturating_mul(2))
 +        .collect();
-+    loop {
-+        if let Some(rest) = s.strip_prefix("./") {
-+            s = rest.to_string();
-+        } else {
-+            break;
-+        }
++    while let Some(rest) = s.strip_prefix("./") {
++        s = rest.to_string();
 +    }
 +    while s.contains("//") {
 +        s = s.replace("//", "/");
@@ -12019,10 +12230,10 @@ index e496799..3495bec 100644
              .child(
                  div()
 diff --git a/src/views_common.rs b/src/views_common.rs
-index 6a410d6..1da9dc0 100644
+index 6a410d6..9251003 100644
 --- a/src/views_common.rs
 +++ b/src/views_common.rs
-@@ -2,9 +2,18 @@ use gpui_kit::prelude::FluentBuilder as _;
+@@ -2,24 +2,45 @@ use gpui_kit::prelude::FluentBuilder as _;
  use gpui_kit::*;
  
  use crate::app::AppView;
@@ -12042,7 +12253,9 @@ index 6a410d6..1da9dc0 100644
  pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyElement>) -> Div {
      let p = pal();
      let sc = crate::scale::current();
-@@ -13,13 +22,24 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
+     let mut row = div()
+         .flex()
++        .flex_none()
          .items_center()
          .gap_3()
          .w_full()
@@ -12070,7 +12283,7 @@ index 6a410d6..1da9dc0 100644
          )
          .child(
              div()
-@@ -32,20 +52,24 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
+@@ -32,20 +53,24 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
                      div()
                          .font_family(FONT_MONO)
                          .font_weight(FontWeight::BOLD)
@@ -12098,9 +12311,11 @@ index 6a410d6..1da9dc0 100644
      }
      row
  }
-@@ -55,31 +79,56 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
+@@ -54,32 +79,58 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
+     let p = pal();
      div()
          .flex()
++        .flex_none()
          .flex_col()
 -        .gap_3()
 -        .p(px(16.))
@@ -12175,7 +12390,7 @@ index 6a410d6..1da9dc0 100644
  }
  
  impl AppView {
-@@ -104,7 +153,7 @@ impl AppView {
+@@ -104,7 +155,7 @@ impl AppView {
              .track_focus(&focus)
              .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
              .px(px(crate::scale::scale(10., sc)))
@@ -12184,7 +12399,7 @@ index 6a410d6..1da9dc0 100644
              .flex()
              .items_center()
              .bg(if focused {
-@@ -149,7 +198,7 @@ impl AppView {
+@@ -149,7 +200,7 @@ impl AppView {
                                  .h(px(14.))
                                  .ml(px(1.))
                                  .flex_none()
@@ -13188,7 +13403,7 @@ index 53270f7..1b3448b 100644
                  self.start_session(slot, None, window, cx);
              }
 diff --git a/src/views_fleet.rs b/src/views_fleet.rs
-index b44df00..55ecf83 100644
+index b44df00..3ec224a 100644
 --- a/src/views_fleet.rs
 +++ b/src/views_fleet.rs
 @@ -2,14 +2,14 @@ use gpui_kit::assets::IconName;
@@ -13589,7 +13804,18 @@ index b44df00..55ecf83 100644
          if failed {
              let err = self.fleet_error.clone().unwrap_or_default();
              row = row
-@@ -644,7 +826,68 @@ impl AppView {
+@@ -632,8 +814,10 @@ impl AppView {
+                 .child(
+                     div()
+                         .flex_1()
++                        .min_w_0()
+                         .text_size(px(11.5))
+                         .text_color(hx(p.text_soft))
++                        .whitespace_normal()
+                         .child("Fleet sharing is off. Other PCs cannot see this PC until you share its fleet address on the LAN."),
+                 )
+                 .child(
+@@ -644,7 +828,68 @@ impl AppView {
                      ),
                  );
          }
@@ -13659,7 +13885,7 @@ index b44df00..55ecf83 100644
      }
  
      /// Approval strip for remote actions (item 27): each row waits for APPROVE
-@@ -725,7 +968,7 @@ impl AppView {
+@@ -725,7 +970,7 @@ impl AppView {
              card = card.child(
                  div()
                      .font_family(FONT_MONO)
@@ -13668,7 +13894,7 @@ index b44df00..55ecf83 100644
                      .text_color(hx(p.muted))
                      .whitespace_normal()
                      .child("Paired PCs with trust CONTROL can ask this PC to start, restart, or stop an account. With approval on, nothing runs before APPROVE."),
-@@ -825,13 +1068,14 @@ impl AppView {
+@@ -825,13 +1070,14 @@ impl AppView {
              let current = peer.trust;
              let mut row = div()
                  .flex()
@@ -13684,7 +13910,7 @@ index b44df00..55ecf83 100644
                          .font_family(FONT_MONO)
                          .font_weight(FontWeight::SEMIBOLD)
                          .text_size(px(10.5))
-@@ -1032,7 +1276,7 @@ impl AppView {
+@@ -1032,7 +1278,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -13693,7 +13919,7 @@ index b44df00..55ecf83 100644
                              .text_color(hx(p.faint))
                              .child(format!("#{}", r.id)),
                      )
-@@ -1053,7 +1297,7 @@ impl AppView {
+@@ -1053,7 +1299,7 @@ impl AppView {
                          .w_full()
                          .min_w_0()
                          .font_family(FONT_MONO)
@@ -13702,7 +13928,7 @@ index b44df00..55ecf83 100644
                          .text_color(hx(p.muted))
                          .truncate()
                          .child(format!("was: \"{}\"", one_line(&r.preview, 88))),
-@@ -1073,6 +1317,7 @@ impl AppView {
+@@ -1073,6 +1319,7 @@ impl AppView {
  
          let header = div()
              .flex()
@@ -13710,7 +13936,7 @@ index b44df00..55ecf83 100644
              .items_center()
              .gap_2()
              .w_full()
-@@ -1084,7 +1329,7 @@ impl AppView {
+@@ -1084,7 +1331,7 @@ impl AppView {
                      .flex_1()
                      .min_w_0()
                      .font_family(FONT_MONO)
@@ -13719,7 +13945,7 @@ index b44df00..55ecf83 100644
                      .text_color(hx(p.muted))
                      .truncate()
                      .child("waiting for a reply, dropped messages, and recent replies saved to messages.json"),
-@@ -1116,7 +1361,7 @@ impl AppView {
+@@ -1116,7 +1363,7 @@ impl AppView {
                      .font_family(FONT_MONO)
                      .text_size(px(10.5))
                      .text_color(hx(p.muted))
@@ -13728,7 +13954,7 @@ index b44df00..55ecf83 100644
              );
          }
  
-@@ -1169,16 +1414,32 @@ impl AppView {
+@@ -1169,16 +1416,32 @@ impl AppView {
              .gap_2()
              .w_full()
              .flex_none()
@@ -13767,7 +13993,7 @@ index b44df00..55ecf83 100644
              })
              .child(header)
              .child(body)
-@@ -1251,7 +1512,7 @@ impl AppView {
+@@ -1251,7 +1514,7 @@ impl AppView {
              .child(
                  div()
                      .font_family(FONT_MONO)
@@ -13776,7 +14002,7 @@ index b44df00..55ecf83 100644
                      .text_color(hx(p.faint))
                      .child("retrying every 2s"),
              )
-@@ -1349,7 +1610,7 @@ impl AppView {
+@@ -1349,7 +1612,7 @@ impl AppView {
                                  el.child(
                                      div()
                                          .font_family(FONT_MONO)
@@ -13785,7 +14011,7 @@ index b44df00..55ecf83 100644
                                          .text_color(hx(p.muted))
                                          .truncate()
                                          .child(d.email.clone()),
-@@ -1376,7 +1637,7 @@ impl AppView {
+@@ -1376,7 +1639,7 @@ impl AppView {
                                      el.child(
                                          div()
                                              .font_family(FONT_MONO)
@@ -13794,7 +14020,7 @@ index b44df00..55ecf83 100644
                                              .text_color(hx(p.muted))
                                              .truncate()
                                              .child(format!("· {}", meta.join(" · "))),
-@@ -1387,7 +1648,7 @@ impl AppView {
+@@ -1387,7 +1650,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -13803,7 +14029,7 @@ index b44df00..55ecf83 100644
                              .text_color(hx(p.faint))
                              .child(format!(
                                  "{} project{} · {} chat{} · {} today · updated {}",
-@@ -1426,6 +1687,7 @@ impl AppView {
+@@ -1426,6 +1689,7 @@ impl AppView {
  
          let mut header = div()
              .flex()
@@ -13811,7 +14037,7 @@ index b44df00..55ecf83 100644
              .items_center()
              .gap_3()
              .w_full()
-@@ -1486,7 +1748,7 @@ impl AppView {
+@@ -1486,7 +1750,7 @@ impl AppView {
                              .items_center()
                              .gap_2()
                              .font_family(FONT_MONO)
@@ -13820,7 +14046,7 @@ index b44df00..55ecf83 100644
                              .text_color(hx(p.muted))
                              .child(if let Some(a) = addr {
                                  format!("{} · host {}", a, snap.hostname)
-@@ -1528,7 +1790,7 @@ impl AppView {
+@@ -1528,7 +1792,7 @@ impl AppView {
                      .items_center()
                      .gap_1()
                      .font_family(FONT_MONO)
@@ -13829,7 +14055,7 @@ index b44df00..55ecf83 100644
                      .text_color(hx(p.faint))
                      .child(format!(
                          "polled {}s ago",
-@@ -1593,15 +1855,22 @@ impl AppView {
+@@ -1593,15 +1857,22 @@ impl AppView {
                          .flex_col()
                          .gap_2()
                          .flex_1()
@@ -13858,7 +14084,7 @@ index b44df00..55ecf83 100644
                          })
                          .when(!ok || stale, |el| el.opacity(0.82));
  
-@@ -1637,7 +1906,7 @@ impl AppView {
+@@ -1637,7 +1908,7 @@ impl AppView {
                                              .child(
                                                  div()
                                                      .font_family(FONT_MONO)
@@ -13867,7 +14093,7 @@ index b44df00..55ecf83 100644
                                                      .text_color(hx(p.faint))
                                                      .child(format!("A{}", slot + 1)),
                                              ),
-@@ -1645,7 +1914,7 @@ impl AppView {
+@@ -1645,7 +1916,7 @@ impl AppView {
                                      .child(
                                          div()
                                              .font_family(FONT_MONO)
@@ -13876,7 +14102,7 @@ index b44df00..55ecf83 100644
                                              .text_color(hx(p.muted))
                                              .truncate()
                                              .child(acc.email.clone().unwrap_or_else(|| {
-@@ -1657,7 +1926,13 @@ impl AppView {
+@@ -1657,7 +1928,13 @@ impl AppView {
                                              })),
                                      ),
                              )
@@ -13891,7 +14117,7 @@ index b44df00..55ecf83 100644
                      );
  
                      // project + model
-@@ -1737,7 +2012,7 @@ impl AppView {
+@@ -1737,7 +2014,7 @@ impl AppView {
                                      .child(
                                          div()
                                              .font_family(FONT_MONO)
@@ -13900,7 +14126,7 @@ index b44df00..55ecf83 100644
                                              .text_color(hx(p.faint))
                                              .child(prompt_time.map(fmt_ago).unwrap_or_default()),
                                      ),
-@@ -1792,7 +2067,7 @@ impl AppView {
+@@ -1792,7 +2069,7 @@ impl AppView {
                                              .flex_1()
                                              .min_w_0()
                                              .font_family(FONT_MONO)
@@ -13909,7 +14135,7 @@ index b44df00..55ecf83 100644
                                              .text_color(hx(p.text_soft))
                                              .truncate()
                                              .child(if a.is_sub {
-@@ -1804,7 +2079,7 @@ impl AppView {
+@@ -1804,7 +2081,7 @@ impl AppView {
                                      .child(
                                          div()
                                              .font_family(FONT_MONO)
@@ -13918,7 +14144,7 @@ index b44df00..55ecf83 100644
                                              .text_color(hx(ag_color))
                                              .child(format!(
                                                  "{} · {} steps",
-@@ -1930,21 +2205,94 @@ impl AppView {
+@@ -1930,21 +2207,94 @@ impl AppView {
              .gap_3()
              .w_full()
              .flex_none()
@@ -14012,7 +14238,7 @@ index b44df00..55ecf83 100644
 +                            .child(
 +                                div()
 +                                    .text_color(hx(p.muted))
-+                                    .child("read with: buffdeck-msg mail read [--all] [--peek]"),
++                                    .child("They wait for you — no tokens are spent."),
 +                            ),
 +                    )
 +                })
@@ -14020,7 +14246,7 @@ index b44df00..55ecf83 100644
              .when_some(snap.desktop.as_ref(), |el, d| {
                  el.child(Self::desktop_strip(d, ok && !stale))
              })
-@@ -1955,7 +2303,7 @@ impl AppView {
+@@ -1955,7 +2305,7 @@ impl AppView {
                      .gap_3()
                      .w_full()
                      .font_family(FONT_MONO)
@@ -14030,7 +14256,7 @@ index b44df00..55ecf83 100644
                      .child(format!("TODAY {} tokens", fmt_k(snap.total_today_tokens)))
                      .child(format!("· {} tool calls", snap.total_today_tools))
 diff --git a/src/views_history.rs b/src/views_history.rs
-index f43b979..74e6789 100644
+index f43b979..9fbbadf 100644
 --- a/src/views_history.rs
 +++ b/src/views_history.rs
 @@ -2,15 +2,15 @@ use gpui_kit::assets::IconName;
@@ -14087,9 +14313,11 @@ index f43b979..74e6789 100644
              }
          }
          let answer_hits: std::collections::HashMap<String, String> = if query.is_empty() {
-@@ -155,7 +166,9 @@ impl AppView {
+@@ -154,13 +165,19 @@ impl AppView {
+             }
          }
  
++        let compact = f32::from(window.viewport_size().width) < 780.0;
          let mut left = div()
 -            .w(px(410.))
 +            .w(relative(0.42))
@@ -14098,7 +14326,16 @@ index f43b979..74e6789 100644
              .flex_none()
              .h_full()
              .flex()
-@@ -170,15 +183,21 @@ impl AppView {
+             .flex_col()
+-            .gap_2();
++            .gap_2()
++            .when(compact, |el| {
++                el.w_full().max_w(px(9999.)).h(relative(0.42))
++            });
+ 
+         // Search + filter row.
+         left = left.child(
+@@ -170,15 +187,21 @@ impl AppView {
                  .gap_2()
                  .w_full()
                  .flex_none()
@@ -14126,7 +14363,7 @@ index f43b979..74e6789 100644
                          .h(px(30.))
                          .px(px(9.))
                          .rounded(px(8.))
-@@ -211,30 +230,53 @@ impl AppView {
+@@ -211,30 +234,53 @@ impl AppView {
                              div()
                                  .font_family(FONT_MONO)
                                  .font_weight(FontWeight::SEMIBOLD)
@@ -14190,7 +14427,7 @@ index f43b979..74e6789 100644
  
          // Account / kind chips (CLI accounts and the desktop app) and date range.
          let chip_btn = |id: String, label: String, active: bool, color: u32| -> Stateful<Div> {
-@@ -262,7 +304,7 @@ impl AppView {
+@@ -262,7 +308,7 @@ impl AppView {
                      div()
                          .font_family(FONT_MONO)
                          .font_weight(FontWeight::SEMIBOLD)
@@ -14199,7 +14436,7 @@ index f43b979..74e6789 100644
                          .whitespace_nowrap()
                          .child(label),
                  )
-@@ -471,17 +513,23 @@ impl AppView {
+@@ -471,17 +517,23 @@ impl AppView {
                  .flex_none()
                  .flex()
                  .gap_2()
@@ -14231,7 +14468,7 @@ index f43b979..74e6789 100644
                  } else {
                      hx(p.border)
                  })
-@@ -495,10 +543,17 @@ impl AppView {
+@@ -495,10 +547,17 @@ impl AppView {
                  }))
                  .child(
                      div()
@@ -14251,7 +14488,7 @@ index f43b979..74e6789 100644
                  )
                  .child(
                      div()
-@@ -543,7 +598,7 @@ impl AppView {
+@@ -543,7 +602,7 @@ impl AppView {
                              el.child(
                                  div()
                                      .font_family(FONT_MONO)
@@ -14260,7 +14497,7 @@ index f43b979..74e6789 100644
                                      .text_color(hx(p.cyan))
                                      .truncate()
                                      .child(format!("answer: {}", answer_hit)),
-@@ -560,7 +615,7 @@ impl AppView {
+@@ -560,7 +619,7 @@ impl AppView {
                              el.child(
                                  div()
                                      .font_family(FONT_MONO)
@@ -14269,7 +14506,7 @@ index f43b979..74e6789 100644
                                      .text_color(hx(p.amber))
                                      .truncate()
                                      .child(line),
-@@ -573,7 +628,7 @@ impl AppView {
+@@ -573,7 +632,7 @@ impl AppView {
                                  .gap_2()
                                  .w_full()
                                  .font_family(FONT_MONO)
@@ -14278,7 +14515,7 @@ index f43b979..74e6789 100644
                                  .text_color(hx(p.muted))
                                  .child(dot(accent, false))
                                  .child(format!("{} · {}", profile_name, project))
-@@ -614,14 +669,67 @@ impl AppView {
+@@ -614,14 +673,67 @@ impl AppView {
                      .flex_1()
                      .min_w_0()
                      .h_full()
@@ -14350,7 +14587,7 @@ index f43b979..74e6789 100644
                      .into_any_element()
              }
          };
-@@ -632,8 +740,8 @@ impl AppView {
+@@ -632,8 +744,8 @@ impl AppView {
              .w_full()
              .flex()
              .flex_col()
@@ -14361,7 +14598,7 @@ index f43b979..74e6789 100644
              .child(page_header(
                  "HISTORY",
                  "every chat from every account and the Freebuff desktop app · search prompts and answers · pins, notes, export",
-@@ -653,13 +761,47 @@ impl AppView {
+@@ -653,13 +765,56 @@ impl AppView {
              .child(
                  div()
                      .flex()
@@ -14402,18 +14639,27 @@ index f43b979..74e6789 100644
 +                    } else {
 +                        div()
 +                            .flex()
++                            .when(compact, |el| el.flex_col())
 +                            .gap_3()
 +                            .flex_1()
 +                            .min_h_0()
 +                            .w_full()
 +                            .child(left)
-+                            .child(detail)
++                            .child(
++                                div()
++                                    .flex()
++                                    .flex_1()
++                                    .min_w_0()
++                                    .min_h_0()
++                                    .when(compact, |el| el.w_full())
++                                    .child(detail),
++                            )
 +                            .into_any_element()
 +                    }),
              )
              .into_any_element()
      }
-@@ -824,7 +966,7 @@ impl AppView {
+@@ -824,7 +979,7 @@ impl AppView {
                          .child(
                              div()
                                  .font_family(FONT_MONO)
@@ -14422,7 +14668,7 @@ index f43b979..74e6789 100644
                                  .text_color(hx(p.faint))
                                  .child(format!(
                                      "id {} · {}",
-@@ -946,7 +1088,7 @@ impl AppView {
+@@ -946,7 +1101,7 @@ impl AppView {
                              .child(
                                  div()
                                      .font_family(FONT_MONO)
@@ -14431,7 +14677,7 @@ index f43b979..74e6789 100644
                                      .text_color(hx(p.cyan))
                                      .child(format!(
                                          "{} → {} · peak {}",
-@@ -1060,7 +1202,7 @@ impl AppView {
+@@ -1060,7 +1215,7 @@ impl AppView {
                                              el.child(
                                                  div()
                                                      .font_family(FONT_MONO)
@@ -14440,7 +14686,7 @@ index f43b979..74e6789 100644
                                                      .text_color(hx(p.faint))
                                                      .child(when),
                                              )
-@@ -1151,7 +1293,7 @@ impl AppView {
+@@ -1151,7 +1306,7 @@ impl AppView {
                                      el.child(
                                          div()
                                              .font_family(FONT_MONO)
@@ -14449,7 +14695,7 @@ index f43b979..74e6789 100644
                                              .text_color(hx(p.muted))
                                              .truncate()
                                              .child(one_line(
-@@ -1168,7 +1310,7 @@ impl AppView {
+@@ -1168,7 +1323,7 @@ impl AppView {
                          .child(
                              div()
                                  .font_family(FONT_MONO)
@@ -14458,7 +14704,7 @@ index f43b979..74e6789 100644
                                  .text_color(hx(p.text_soft))
                                  .child(format!(
                                      "{} steps · {} tools · {} · {}",
-@@ -1261,7 +1403,7 @@ impl AppView {
+@@ -1261,7 +1416,7 @@ impl AppView {
                              div()
                                  .w(px(26.))
                                  .font_family(FONT_MONO)
@@ -14467,7 +14713,7 @@ index f43b979..74e6789 100644
                                  .text_color(hx(p.faint))
                                  .child(format!("#{}", i + 1)),
                          )
-@@ -1269,7 +1411,7 @@ impl AppView {
+@@ -1269,7 +1424,7 @@ impl AppView {
                              div()
                                  .font_family(FONT_MONO)
                                  .font_weight(FontWeight::SEMIBOLD)
@@ -14476,7 +14722,7 @@ index f43b979..74e6789 100644
                                  .text_color(hx(if st.running { p.lime } else { p.cyan }))
                                  .child(if st.template.is_empty() {
                                      "agent".to_string()
-@@ -1282,7 +1424,7 @@ impl AppView {
+@@ -1282,7 +1437,7 @@ impl AppView {
                                  .flex_1()
                                  .min_w_0()
                                  .font_family(FONT_MONO)
@@ -14485,7 +14731,7 @@ index f43b979..74e6789 100644
                                  .text_color(hx(p.muted))
                                  .truncate()
                                  .child(tools_s),
-@@ -1290,7 +1432,7 @@ impl AppView {
+@@ -1290,7 +1445,7 @@ impl AppView {
                          .child(
                              div()
                                  .font_family(FONT_MONO)
@@ -14494,7 +14740,7 @@ index f43b979..74e6789 100644
                                  .text_color(hx(row_color))
                                  .child(format!(
                                      "{} · {}",
-@@ -1317,8 +1459,12 @@ impl AppView {
+@@ -1317,8 +1472,12 @@ impl AppView {
              .h_full()
              .overflow_y_scroll()
              .p(px(16.))
@@ -14509,7 +14755,7 @@ index f43b979..74e6789 100644
              .border_1()
              .border_color(hxa(accent, 0.35))
              .child(col)
-@@ -1455,7 +1601,7 @@ impl AppView {
+@@ -1455,7 +1614,7 @@ impl AppView {
                          .child(
                              div()
                                  .font_family(FONT_MONO)
@@ -14518,7 +14764,7 @@ index f43b979..74e6789 100644
                                  .text_color(hx(p.faint))
                                  .truncate()
                                  .child(if d.project_path.is_empty() {
-@@ -1626,8 +1772,12 @@ impl AppView {
+@@ -1626,8 +1785,12 @@ impl AppView {
              .h_full()
              .overflow_y_scroll()
              .p(px(16.))
@@ -14533,7 +14779,7 @@ index f43b979..74e6789 100644
              .border_1()
              .border_color(hxa(accent, 0.35))
              .child(col)
-@@ -1804,7 +1954,7 @@ impl AppView {
+@@ -1804,7 +1967,7 @@ impl AppView {
              tag_row = tag_row.child(
                  div()
                      .font_family(FONT_MONO)
@@ -14542,7 +14788,7 @@ index f43b979..74e6789 100644
                      .text_color(hx(p.faint))
                      .child("no tags"),
              );
-@@ -1845,7 +1995,7 @@ impl AppView {
+@@ -1845,7 +2008,7 @@ impl AppView {
                          div()
                              .font_family(FONT_MONO)
                              .font_weight(FontWeight::SEMIBOLD)
@@ -14551,7 +14797,7 @@ index f43b979..74e6789 100644
                              .text_color(hx(p.violet))
                              .child(tag_s.clone()),
                      )
-@@ -1916,7 +2066,7 @@ impl AppView {
+@@ -1916,7 +2079,7 @@ impl AppView {
              .child(
                  div()
                      .font_family(FONT_MONO)
@@ -14560,7 +14806,7 @@ index f43b979..74e6789 100644
                      .text_color(hx(p.faint))
                      .whitespace_normal()
                      .child("Pinned chats sort first and show on DECK. Tags and notes are saved in history_meta.json. EXPORT MD writes the chat as Markdown and copies it."),
-@@ -2034,6 +2184,23 @@ pub fn current_first(chats: Vec<ChatSummary>, keys: &[String]) -> Vec<ChatSummar
+@@ -2034,6 +2197,23 @@ pub fn current_first(chats: Vec<ChatSummary>, keys: &[String]) -> Vec<ChatSummar
      open
  }
  
@@ -14584,7 +14830,7 @@ index f43b979..74e6789 100644
  /// History filters, notes, pins, and export state (item 14).
  #[derive(Default)]
  pub struct HistoryUi {
-@@ -2049,7 +2216,10 @@ pub struct HistoryUi {
+@@ -2049,7 +2229,10 @@ pub struct HistoryUi {
  
  #[cfg(test)]
  mod tests {
@@ -14596,7 +14842,7 @@ index f43b979..74e6789 100644
      use crate::util::now_ms;
      use std::path::PathBuf;
  
-@@ -2167,6 +2337,39 @@ mod tests {
+@@ -2167,6 +2350,39 @@ mod tests {
          assert_eq!(meta.note(&chats[2].key()), "remember this");
      }
  
@@ -14637,7 +14883,7 @@ index f43b979..74e6789 100644
      fn today_cutoff_is_inside_the_current_day() {
          let start = start_of_today_ms();
 diff --git a/src/views_messages.rs b/src/views_messages.rs
-index 3d24daa..a9f744a 100644
+index 3d24daa..293ef3e 100644
 --- a/src/views_messages.rs
 +++ b/src/views_messages.rs
 @@ -2,13 +2,13 @@ use gpui_kit::assets::IconName;
@@ -14774,7 +15020,51 @@ index 3d24daa..a9f744a 100644
                  .text_color(hx(p.violet))
                  .truncate()
                  .child(label),
-@@ -349,7 +358,9 @@ impl AppView {
+@@ -326,35 +335,45 @@ impl AppView {
+             }
+         }));
+ 
++        let compact = f32::from(window.viewport_size().width) < 780.0;
++        let mut header_right = Some(
++            div()
++                .flex()
++                .items_center()
++                .gap_2()
++                .child(pill(format!("{} THREADS", all.len()), p.cyan, 0.1, p.cyan))
++                .child(pill(
++                    format!("{} WAITING", waiting_n),
++                    p.amber,
++                    0.1,
++                    p.amber,
++                ))
++                .child(clear_btn),
++        );
+         let header = page_header(
+             "MESSAGES",
+-            "one thread per conversation · follow-ups stay in the thread · @team sends a broadcast",
++            "every conversation in one place — replies stay in their thread",
+             p.cyan,
+-            Some(
+-                div()
+-                    .flex()
+-                    .items_center()
+-                    .gap_2()
+-                    .child(pill(format!("{} THREADS", all.len()), p.cyan, 0.1, p.cyan))
+-                    .child(pill(
+-                        format!("{} WAITING", waiting_n),
+-                        p.amber,
+-                        0.1,
+-                        p.amber,
+-                    ))
+-                    .child(clear_btn)
+-                    .into_any_element(),
+-            ),
++            if compact {
++                None
++            } else {
++                header_right.take().map(|r| r.into_any_element())
++            },
+         );
  
          // ---------------------------------------------------------------- left
          let mut left = div()
@@ -14785,7 +15075,16 @@ index 3d24daa..a9f744a 100644
              .flex_none()
              .h_full()
              .flex()
-@@ -363,11 +374,15 @@ impl AppView {
+             .flex_col()
+-            .gap_2();
++            .gap_2()
++            .when(compact, |el| {
++                el.w_full().max_w(px(9999.)).h(relative(0.45))
++            });
+ 
+         let teams_now = config::load_settings().teams;
+         let mut compose = div()
+@@ -363,11 +382,15 @@ impl AppView {
              .gap_2()
              .w_full()
              .flex_none()
@@ -14805,7 +15104,7 @@ index 3d24daa..a9f744a 100644
              .child(
                  div()
                      .flex()
-@@ -392,7 +407,7 @@ impl AppView {
+@@ -392,7 +415,7 @@ impl AppView {
              chips = chips.child(
                  div()
                      .font_family(FONT_MONO)
@@ -14814,7 +15113,7 @@ index 3d24daa..a9f744a 100644
                      .text_color(hx(p.muted))
                      .child("TEAMS"),
              );
-@@ -422,7 +437,7 @@ impl AppView {
+@@ -422,7 +445,7 @@ impl AppView {
                              div()
                                  .font_family(FONT_MONO)
                                  .font_weight(FontWeight::SEMIBOLD)
@@ -14823,7 +15122,7 @@ index 3d24daa..a9f744a 100644
                                  .text_color(hx(p.lime))
                                  .whitespace_nowrap()
                                  .child(tok.clone()),
-@@ -430,7 +445,7 @@ impl AppView {
+@@ -430,7 +453,7 @@ impl AppView {
                          .child(
                              div()
                                  .font_family(FONT_MONO)
@@ -14832,16 +15131,25 @@ index 3d24daa..a9f744a 100644
                                  .text_color(hx(p.muted))
                                  .child(format!("{}", n)),
                          ),
-@@ -441,7 +456,7 @@ impl AppView {
-         compose = compose.child(
-             div()
-                 .font_family(FONT_MONO)
+@@ -438,14 +461,9 @@ impl AppView {
+             }
+             compose = compose.child(chips);
+         }
+-        compose = compose.child(
+-            div()
+-                .font_family(FONT_MONO)
 -                .text_size(px(9.))
-+                .text_size(px(10.))
-                 .text_color(hx(p.faint))
-                 .whitespace_normal()
-                 .child("Targets: a1..a4, an account label, PC/aN, @team, or a comma list like a2,a3. A team or comma list sends one broadcast (max 12 targets) with one thread per target."),
-@@ -522,7 +537,7 @@ impl AppView {
+-                .text_color(hx(p.faint))
+-                .whitespace_normal()
+-                .child("Targets: a1..a4, an account label, PC/aN, @team, or a comma list like a2,a3. A team or comma list sends one broadcast (max 12 targets) with one thread per target."),
+-        );
++        compose = compose.child(hint_line(
++            "Send to one account, a PC, or a team. Use @name for a team.",
++        ));
+         left = left.child(compose);
+ 
+         left = left.child(
+@@ -522,7 +540,7 @@ impl AppView {
                          div()
                              .font_family(FONT_MONO)
                              .font_weight(FontWeight::SEMIBOLD)
@@ -14850,7 +15158,7 @@ index 3d24daa..a9f744a 100644
                              .text_color(hx(if active { color } else { p.muted }))
                              .whitespace_nowrap()
                              .child(format!("{} {}", label, count)),
-@@ -610,14 +625,18 @@ impl AppView {
+@@ -610,38 +628,63 @@ impl AppView {
                  .flex_1()
                  .min_w_0()
                  .h_full()
@@ -14872,27 +15180,82 @@ index 3d24daa..a9f744a 100644
                  .into_any_element()
          };
  
-@@ -627,8 +646,8 @@ impl AppView {
+-        div()
++        let mut page = div()
+             .flex_1()
+             .min_h_0()
              .w_full()
              .flex()
              .flex_col()
 -            .px(px(OUTER_PAD + 4.))
 -            .pt(px(14.))
+-            .child(header)
+-            .child(
 +            .px(px(PAGE_PAD_X))
 +            .pt(px(PAGE_PAD_Y))
-             .child(header)
-             .child(
++            .child(header);
++        if let Some(r) = header_right {
++            page = page.child(
                  div()
-@@ -637,7 +656,7 @@ impl AppView {
-                     .flex_1()
-                     .min_h_0()
+                     .flex()
+-                    .gap_3()
+-                    .flex_1()
+-                    .min_h_0()
++                    .flex_wrap()
++                    .items_center()
++                    .gap_2()
                      .w_full()
 -                    .pb(px(OUTER_PAD))
-+                    .pb(px(PAGE_PAD_Y))
-                     .child(left)
-                     .child(detail),
-             )
-@@ -698,7 +717,7 @@ impl AppView {
+-                    .child(left)
+-                    .child(detail),
+-            )
+-            .into_any_element()
++                    .pb(px(8.))
++                    .child(r),
++            );
++        }
++        page.child(
++            div()
++                .flex()
++                .when(compact, |el| el.flex_col())
++                .gap_3()
++                .flex_1()
++                .min_h_0()
++                .w_full()
++                .pb(px(PAGE_PAD_Y))
++                .child(left)
++                .child(
++                    div()
++                        .flex()
++                        .flex_1()
++                        .min_w_0()
++                        .min_h_0()
++                        .when(compact, |el| el.w_full())
++                        .child(detail),
++                ),
++        )
++        .into_any_element()
+     }
+ 
+     fn render_thread_detail(
+@@ -673,6 +716,7 @@ impl AppView {
+         );
+         let head = div()
+             .flex()
++            .flex_wrap()
+             .items_center()
+             .gap_2()
+             .w_full()
+@@ -680,7 +724,7 @@ impl AppView {
+             .child(
+                 div()
+                     .flex_1()
+-                    .min_w_0()
++                    .min_w(px(120.))
+                     .font_family(FONT_MONO)
+                     .font_weight(FontWeight::BOLD)
+                     .text_size(px(14.))
+@@ -698,7 +742,7 @@ impl AppView {
              .w_full()
              .flex_none()
              .font_family(FONT_MONO)
@@ -14901,7 +15264,7 @@ index 3d24daa..a9f744a 100644
              .text_color(hx(p.muted))
              .child(div().flex_1().min_w_0().truncate().child(format!(
                  "{} · {} · {} entries · {}",
-@@ -735,7 +754,11 @@ impl AppView {
+@@ -735,7 +779,11 @@ impl AppView {
              .gap_1()
              .pr(px(4.));
          if t.entries.is_empty() {
@@ -14914,7 +15277,7 @@ index 3d24daa..a9f744a 100644
          }
          for e in &t.entries {
              let ec = entry_color(e.kind);
-@@ -754,12 +777,26 @@ impl AppView {
+@@ -754,12 +802,26 @@ impl AppView {
                      .flex_none()
                      .flex()
                      .gap_2()
@@ -14946,7 +15309,7 @@ index 3d24daa..a9f744a 100644
                      .child(
                          div()
                              .flex()
-@@ -774,7 +811,7 @@ impl AppView {
+@@ -774,7 +836,7 @@ impl AppView {
                                      .gap_2()
                                      .w_full()
                                      .font_family(FONT_MONO)
@@ -14955,7 +15318,7 @@ index 3d24daa..a9f744a 100644
                                      .child(section_label(e.kind.label().to_uppercase(), ec))
                                      .when(!route.is_empty(), |el| {
                                          el.child(
-@@ -824,7 +861,7 @@ impl AppView {
+@@ -824,7 +886,7 @@ impl AppView {
                      el.child(
                          div()
                              .font_family(FONT_MONO)
@@ -14964,7 +15327,7 @@ index 3d24daa..a9f744a 100644
                              .text_color(hx(p.cyan))
                              .truncate()
                              .child(format!("Copied: {}", lc)),
-@@ -859,7 +896,7 @@ impl AppView {
+@@ -859,7 +921,7 @@ impl AppView {
                                  .flex_1()
                                  .min_w_0()
                                  .font_family(FONT_MONO)
@@ -14973,7 +15336,37 @@ index 3d24daa..a9f744a 100644
                                  .text_color(hx(p.muted))
                                  .truncate()
                                  .child(path.clone()),
-@@ -918,11 +955,15 @@ impl AppView {
+@@ -903,12 +965,23 @@ impl AppView {
+             .w_full()
+             .flex_none()
+             .pt(px(2.))
+-            .child(div().flex_1().min_w_0().child(self.input_box(
+-                "msgreply",
+-                "Reply or follow up in this thread… Enter sends",
+-                window,
+-                cx,
+-            )))
++            .child(
++                div()
++                    .flex_1()
++                    .min_w_0()
++                    .w_full()
++                    .overflow_hidden()
++                    .child(
++                        self.input_box(
++                            "msgreply",
++                            "Reply or follow up in this thread… Enter sends",
++                            window,
++                            cx,
++                        )
++                        .w_full()
++                        .min_w_0(),
++                    ),
++            )
+             .child(reply_send);
+ 
+         div()
+@@ -918,24 +991,21 @@ impl AppView {
              .flex()
              .flex_col()
              .gap_2()
@@ -14993,16 +15386,21 @@ index 3d24daa..a9f744a 100644
              .child(head)
              .child(sub)
              .child(timeline)
-@@ -931,7 +972,7 @@ impl AppView {
-             .child(
-                 div()
-                     .font_family(FONT_MONO)
+             .when_some(files_block, |el, fb| el.child(fb))
+             .child(reply_row)
+-            .child(
+-                div()
+-                    .font_family(FONT_MONO)
 -                    .text_size(px(9.))
-+                    .text_size(px(10.))
-                     .text_color(hx(p.faint))
-                     .whitespace_normal()
-                     .child("SEND adds a follow-up in this thread to the same target, or answers the latest incoming message. Enter in the box also sends."),
-@@ -984,7 +1025,7 @@ impl AppView {
+-                    .text_color(hx(p.faint))
+-                    .whitespace_normal()
+-                    .child("SEND adds a follow-up in this thread to the same target, or answers the latest incoming message. Enter in the box also sends."),
+-            )
++            .child(hint_line("Enter sends. SEND replies to the same target."))
+             .into_any_element()
+     }
+ 
+@@ -984,7 +1054,7 @@ impl AppView {
              div()
                  .font_family(FONT_MONO)
                  .font_weight(FontWeight::SEMIBOLD)
@@ -15011,7 +15409,7 @@ index 3d24daa..a9f744a 100644
                  .text_color(hx(p.faint))
                  .child(label)
          };
-@@ -1013,6 +1054,13 @@ impl AppView {
+@@ -1013,6 +1083,13 @@ impl AppView {
              .gap_1()
              .pr(px(4.))
              .child(table_head);
@@ -15025,7 +15423,7 @@ index 3d24daa..a9f744a 100644
          for m in &members {
              let tid = m.id.clone();
              let target = if m.target.is_empty() {
-@@ -1088,7 +1136,7 @@ impl AppView {
+@@ -1088,7 +1165,7 @@ impl AppView {
                              .w(px(104.))
                              .flex_none()
                              .font_family(FONT_MONO)
@@ -15034,7 +15432,7 @@ index 3d24daa..a9f744a 100644
                              .text_color(hx(p.cyan))
                              .truncate()
                              .child(format!("#{}", one_line(&m.id, 18))),
-@@ -1102,16 +1150,20 @@ impl AppView {
+@@ -1102,16 +1179,20 @@ impl AppView {
              .flex()
              .flex_col()
              .gap_2()
@@ -15061,7 +15459,7 @@ index 3d24daa..a9f744a 100644
                      .whitespace_normal()
                      .child("One request went to each target, with one thread per target. The table shows each target's state, latest answer, and thread id. Open a row to see its timeline, follow up, or export it."),
 diff --git a/src/views_overview.rs b/src/views_overview.rs
-index 36b6f60..d9b62e7 100644
+index 36b6f60..93ba317 100644
 --- a/src/views_overview.rs
 +++ b/src/views_overview.rs
 @@ -11,9 +11,11 @@ use crate::app::{AppView, Nav};
@@ -15119,7 +15517,7 @@ index 36b6f60..d9b62e7 100644
                  .text_color(hx(color))
                  .truncate()
                  .child(value),
-@@ -77,13 +86,41 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
+@@ -77,60 +86,105 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
          .child(
              div()
                  .font_family(FONT_MONO)
@@ -15162,27 +15560,98 @@ index 36b6f60..d9b62e7 100644
  impl AppView {
      pub fn render_visual(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
          let p = pal();
-@@ -110,7 +147,7 @@ impl AppView {
-             .into_any_element();
++        let compact = f32::from(window.viewport_size().width) < 780.0;
+         let overview = self.visual_ui.mode == VisualMode::Overview;
+-        let toggle = div()
+-            .flex()
+-            .items_center()
+-            .gap_1()
+-            .child(
+-                button_base("visual-mode-overview", "OVERVIEW", p.cyan, overview).on_click(
+-                    cx.listener(|this, _, _, cx| {
+-                        this.visual_ui.mode = VisualMode::Overview;
+-                        cx.notify();
+-                    }),
++        let mut toggle = Some(
++            div()
++                .flex()
++                .items_center()
++                .gap_1()
++                .child(
++                    button_base("visual-mode-overview", "OVERVIEW", p.cyan, overview).on_click(
++                        cx.listener(|this, _, _, cx| {
++                            this.visual_ui.mode = VisualMode::Overview;
++                            cx.notify();
++                        }),
++                    ),
++                )
++                .child(
++                    button_base("visual-mode-chat", "CHAT", p.lime, !overview).on_click(
++                        cx.listener(|this, _, window, cx| {
++                            this.open_chat_view_active(window, cx);
++                        }),
++                    ),
+                 ),
+-            )
+-            .child(
+-                button_base("visual-mode-chat", "CHAT", p.lime, !overview).on_click(cx.listener(
+-                    |this, _, window, cx| {
+-                        this.open_chat_view_active(window, cx);
+-                    },
+-                )),
+-            )
+-            .into_any_element();
++        );
          let header = page_header(
              "VISUAL OVERVIEW",
 -            "desktop-style control room · running chats, queues, and recent work at a glance",
 +            "your calm command center · live chats, Buffy's work queue, and what it remembers — all at a glance",
              p.cyan,
-             Some(toggle),
+-            Some(toggle),
++            if compact {
++                None
++            } else {
++                toggle.take().map(|t| t.into_any_element())
++            },
          );
-@@ -126,8 +163,8 @@ impl AppView {
+         let body = if overview {
+             self.render_visual_overview(window, cx)
+         } else {
+             self.render_chat_mode(window, cx)
+         };
+-        div()
++        let mut page = div()
+             .id("visual-page")
+             .flex()
+             .flex_col()
              .flex_1()
              .min_h_0()
              .w_full()
 -            .px(px(18.))
 -            .py(px(14.))
+-            .child(header)
+-            .child(body)
+-            .into_any_element()
 +            .px(px(PAGE_PAD_X))
 +            .py(px(PAGE_PAD_Y))
-             .child(header)
-             .child(body)
-             .into_any_element()
-@@ -176,6 +213,7 @@ impl AppView {
++            .child(header);
++        if let Some(t) = toggle {
++            page = page.child(
++                div()
++                    .flex()
++                    .flex_wrap()
++                    .items_center()
++                    .gap_2()
++                    .w_full()
++                    .pb(px(8.))
++                    .child(t),
++            );
++        }
++        page.child(body).into_any_element()
+     }
+ 
+     fn render_visual_overview(
+@@ -176,6 +230,7 @@ impl AppView {
          let stats = self.stats.clone();
          let kpis = div()
              .flex()
@@ -15190,7 +15659,7 @@ index 36b6f60..d9b62e7 100644
              .gap_3()
              .w_full()
              .child(kpi_card(
-@@ -216,6 +254,299 @@ impl AppView {
+@@ -216,6 +271,289 @@ impl AppView {
              ));
          col = col.child(kpis);
  
@@ -15276,14 +15745,9 @@ index 36b6f60..d9b62e7 100644
 +                            .text_color(hx(p.text))
 +                            .child("All quiet."),
 +                    )
-+                    .child(
-+                        div()
-+                            .font_family(FONT_MONO)
-+                            .text_size(px(10.))
-+                            .text_color(hx(p.muted))
-+                            .whitespace_normal()
-+                            .child("Add work in one line and Buffy spreads it across idle accounts: buffdeck-msg task add \"your task\""),
-+                    ),
++                    .child(hint_line(
++                        "Type a task below and press ADD. Buffy spreads it across idle accounts.",
++                    )),
 +            );
 +        } else {
 +            for t in &active_tasks {
@@ -15391,14 +15855,9 @@ index 36b6f60..d9b62e7 100644
 +                            .whitespace_normal()
 +                            .child("Decisions, status and handoffs live here, so nobody has to remember them."),
 +                    )
-+                    .child(
-+                        div()
-+                            .font_family(FONT_MONO)
-+                            .text_size(px(10.))
-+                            .text_color(hx(p.muted))
-+                            .whitespace_normal()
-+                            .child("Save one with: buffdeck-msg memory add decision \"what we chose\""),
-+                    ),
++                    .child(hint_line(
++                        "Buffy saves decisions, status and handoffs here as it works.",
++                    )),
 +            );
 +        } else {
 +            for n in &recent_notes {
@@ -15481,7 +15940,7 @@ index 36b6f60..d9b62e7 100644
 +                            .text_size(px(10.))
 +                            .text_color(hx(p.muted))
 +                            .whitespace_normal()
-+                            .child("Buffy is resting. Turn on NIGHT MODE (or BRAIN in the top bar) and it will run this queue for you, even while you sleep."),
++                            .child("Buffy is resting. Turn on NIGHT MODE here, or the BRAIN chip in DECK, and it will run this queue for you, even while you sleep."),
 +                    ),
 +            );
 +        }
@@ -15490,7 +15949,7 @@ index 36b6f60..d9b62e7 100644
          // Saved prompt summary strip.
          if total_queued > 0 || recovered > 0 {
              let first_batch_key = self
-@@ -255,8 +586,9 @@ impl AppView {
+@@ -255,8 +593,9 @@ impl AppView {
                  .items_center()
                  .gap_2()
                  .w_full()
@@ -15502,7 +15961,7 @@ index 36b6f60..d9b62e7 100644
                  .bg(hxa(p.amber, 0.06))
                  .border_1()
                  .border_color(hxa(p.amber, 0.28))
-@@ -278,7 +610,7 @@ impl AppView {
+@@ -278,7 +617,7 @@ impl AppView {
                          .child(
                              div()
                                  .font_family(FONT_MONO)
@@ -15511,7 +15970,7 @@ index 36b6f60..d9b62e7 100644
                                  .text_color(hx(p.text_soft))
                                  .truncate()
                                  .child(latest),
-@@ -348,10 +680,14 @@ impl AppView {
+@@ -348,10 +687,14 @@ impl AppView {
                      .gap_2()
                      .w_full()
                      .py(px(34.))
@@ -15529,7 +15988,7 @@ index 36b6f60..d9b62e7 100644
                      .child(icon(IconName::Monitor, p.cyan, 22.))
                      .child(
                          div()
-@@ -369,12 +705,12 @@ impl AppView {
+@@ -369,12 +712,12 @@ impl AppView {
                              .text_center()
                              .max_w(px(460.))
                              .whitespace_normal()
@@ -15544,7 +16003,7 @@ index 36b6f60..d9b62e7 100644
                  for t in chunk {
                      row = row.child(self.render_visual_window_card(*t, now, cx));
                  }
-@@ -396,7 +732,7 @@ impl AppView {
+@@ -396,7 +739,7 @@ impl AppView {
                  .child(section_label("ACCOUNTS & LAUNCHERS", p.muted))
                  .child(div().flex_1()),
          );
@@ -15553,7 +16012,7 @@ index 36b6f60..d9b62e7 100644
          for account in 0..MAX_PROFILES {
              acc_row = acc_row.child(self.render_visual_account_card(account, window, cx));
          }
-@@ -436,7 +772,7 @@ impl AppView {
+@@ -436,7 +779,7 @@ impl AppView {
              );
          } else {
              for chunk in recent.chunks(2) {
@@ -15562,7 +16021,7 @@ index 36b6f60..d9b62e7 100644
                  for c in chunk {
                      row = row.child(self.render_visual_recent_card(c, cx));
                  }
-@@ -551,12 +887,16 @@ impl AppView {
+@@ -551,12 +894,16 @@ impl AppView {
              .flex()
              .items_center()
              .gap_2()
@@ -15583,7 +16042,7 @@ index 36b6f60..d9b62e7 100644
              .child(
                  div()
                      .flex()
-@@ -571,7 +911,7 @@ impl AppView {
+@@ -571,7 +918,7 @@ impl AppView {
                  div()
                      .font_family(FONT_MONO)
                      .font_weight(FontWeight::SEMIBOLD)
@@ -15592,7 +16051,7 @@ index 36b6f60..d9b62e7 100644
                      .text_color(hx(accent))
                      .flex_none()
                      .child(format!("A{} · {}", account + 1, name)),
-@@ -614,7 +954,7 @@ impl AppView {
+@@ -614,7 +961,7 @@ impl AppView {
                          el.child(
                              div()
                                  .font_family(FONT_MONO)
@@ -15601,7 +16060,7 @@ index 36b6f60..d9b62e7 100644
                                  .text_color(hx(p.muted))
                                  .child(format!("active {}", fmt_ago(t))),
                          )
-@@ -634,7 +974,7 @@ impl AppView {
+@@ -634,7 +981,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -15610,7 +16069,7 @@ index 36b6f60..d9b62e7 100644
                              .text_color(hx(p.muted))
                              .truncate()
                              .child(if cwd.trim().is_empty() {
-@@ -660,16 +1000,20 @@ impl AppView {
+@@ -660,16 +1007,20 @@ impl AppView {
                  .flex_col()
                  .gap_1()
                  .w_full()
@@ -15636,7 +16095,7 @@ index 36b6f60..d9b62e7 100644
                          .line_height(px(14.))
                          .text_color(hx(if last_prompt.trim().is_empty() {
                              p.faint
-@@ -691,7 +1035,7 @@ impl AppView {
+@@ -691,7 +1042,7 @@ impl AppView {
                  .child(
                      div()
                          .font_family(FONT_MONO)
@@ -15645,7 +16104,7 @@ index 36b6f60..d9b62e7 100644
                          .line_height(px(14.))
                          .text_color(hx(if last_answer.trim().is_empty() {
                              p.faint
-@@ -729,7 +1073,7 @@ impl AppView {
+@@ -729,7 +1080,7 @@ impl AppView {
                      div()
                          .font_family(FONT_MONO)
                          .font_weight(FontWeight::SEMIBOLD)
@@ -15654,7 +16113,7 @@ index 36b6f60..d9b62e7 100644
                          .text_color(hx(if ctx_tokens.is_some() {
                              ctx_color
                          } else {
-@@ -860,14 +1204,18 @@ impl AppView {
+@@ -860,14 +1211,18 @@ impl AppView {
              .min_w(px(260.))
              .flex()
              .flex_col()
@@ -15677,7 +16136,7 @@ index 36b6f60..d9b62e7 100644
              } else {
                  hx(p.border)
              })
-@@ -889,7 +1237,8 @@ impl AppView {
+@@ -889,7 +1244,8 @@ impl AppView {
              .get(account)
              .map(|p| (p.name.clone(), p.email.clone(), p.logged_in, p.held))
              .unwrap_or_else(|| (format!("Account {}", account + 1), None, false, false));
@@ -15687,7 +16146,7 @@ index 36b6f60..d9b62e7 100644
          let tabs: Vec<usize> = account_tabs(account).collect();
          let live_n = tabs
              .iter()
-@@ -932,13 +1281,17 @@ impl AppView {
+@@ -932,13 +1288,17 @@ impl AppView {
              .flex()
              .flex_col()
              .gap_1()
@@ -15709,7 +16168,7 @@ index 36b6f60..d9b62e7 100644
              .child(
                  div()
                      .flex()
-@@ -985,7 +1338,7 @@ impl AppView {
+@@ -985,7 +1345,7 @@ impl AppView {
              .child(
                  div()
                      .font_family(FONT_MONO)
@@ -15718,7 +16177,7 @@ index 36b6f60..d9b62e7 100644
                      .text_color(hx(p.muted))
                      .truncate()
                      .child(profile_email.clone().unwrap_or_else(|| {
-@@ -1003,7 +1356,7 @@ impl AppView {
+@@ -1003,7 +1363,7 @@ impl AppView {
              .child(
                  div()
                      .font_family(FONT_MONO)
@@ -15727,7 +16186,7 @@ index 36b6f60..d9b62e7 100644
                      .text_color(hx(p.text_soft))
                      .child(format!(
                          "{} live · {} queued{}",
-@@ -1141,7 +1494,7 @@ impl AppView {
+@@ -1141,7 +1501,7 @@ impl AppView {
                  el.child(
                      div()
                          .font_family(FONT_MONO)
@@ -15736,7 +16195,7 @@ index 36b6f60..d9b62e7 100644
                          .text_color(hx(p.muted))
                          .child(when),
                  )
-@@ -1211,11 +1564,15 @@ impl AppView {
+@@ -1211,11 +1571,15 @@ impl AppView {
              .flex()
              .flex_col()
              .gap_2()
@@ -15756,7 +16215,7 @@ index 36b6f60..d9b62e7 100644
              .child(
                  div()
                      .flex()
-@@ -1235,7 +1592,7 @@ impl AppView {
+@@ -1235,7 +1599,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -15765,7 +16224,7 @@ index 36b6f60..d9b62e7 100644
                              .text_color(hx(p.muted))
                              .truncate()
                              .max_w(px(150.))
-@@ -1248,13 +1605,17 @@ impl AppView {
+@@ -1248,13 +1612,17 @@ impl AppView {
                      .flex_col()
                      .gap_1()
                      .w_full()
@@ -15787,7 +16246,7 @@ index 36b6f60..d9b62e7 100644
                              .text_color(hx(if prompt.trim().is_empty() {
                                  p.faint
                              } else {
-@@ -1270,7 +1631,7 @@ impl AppView {
+@@ -1270,7 +1638,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -15797,7 +16256,7 @@ index 36b6f60..d9b62e7 100644
                                  p.faint
                              } else {
 diff --git a/src/views_prompts.rs b/src/views_prompts.rs
-index 4bbc5ff..58e6269 100644
+index 4bbc5ff..6651ab7 100644
 --- a/src/views_prompts.rs
 +++ b/src/views_prompts.rs
 @@ -9,9 +9,9 @@ use gpui_kit::*;
@@ -15812,9 +16271,11 @@ index 4bbc5ff..58e6269 100644
  use crate::widgets::*;
  
  #[derive(Default)]
-@@ -360,7 +360,9 @@ impl AppView {
+@@ -359,14 +359,20 @@ impl AppView {
+             ))
              .into_any_element();
  
++        let compact = f32::from(window.viewport_size().width) < 780.0;
          let mut left = div()
 -            .w(px(390.))
 +            .w(relative(0.42))
@@ -15823,7 +16284,17 @@ index 4bbc5ff..58e6269 100644
              .flex_none()
              .h_full()
              .min_h_0()
-@@ -402,7 +404,7 @@ impl AppView {
+             .flex()
+             .flex_col()
+-            .gap_2();
++            .gap_2()
++            .when(compact, |el| {
++                el.w_full().max_w(px(9999.)).h(relative(0.42))
++            });
+         left = left.child(self.input_box(
+             "promptsearch",
+             "Search saved queues and recovered prompts…",
+@@ -402,7 +408,7 @@ impl AppView {
              list = list.child(
                  div()
                      .font_family(FONT_MONO)
@@ -15832,7 +16303,7 @@ index 4bbc5ff..58e6269 100644
                      .text_color(hx(p.muted))
                      .whitespace_normal()
                      .pb(px(6.))
-@@ -466,17 +468,18 @@ impl AppView {
+@@ -466,17 +472,18 @@ impl AppView {
                      .flex()
                      .flex_col()
                      .gap_1()
@@ -15859,7 +16330,7 @@ index 4bbc5ff..58e6269 100644
                      } else {
                          hx(p.border)
                      })
-@@ -488,7 +491,7 @@ impl AppView {
+@@ -488,7 +495,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -15868,7 +16339,7 @@ index 4bbc5ff..58e6269 100644
                              .text_color(hx(p.text_soft))
                              .truncate()
                              .child(preview),
-@@ -496,7 +499,7 @@ impl AppView {
+@@ -496,7 +503,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -15877,7 +16348,7 @@ index 4bbc5ff..58e6269 100644
                              .text_color(hx(p.muted))
                              .child(format!(
                                  "{} · {} prompt{}",
-@@ -526,7 +529,7 @@ impl AppView {
+@@ -526,7 +533,7 @@ impl AppView {
              list = list.child(
                  div()
                      .font_family(FONT_MONO)
@@ -15886,7 +16357,7 @@ index 4bbc5ff..58e6269 100644
                      .text_color(hx(p.muted))
                      .whitespace_normal()
                      .pb(px(6.))
-@@ -575,17 +578,17 @@ impl AppView {
+@@ -575,17 +582,17 @@ impl AppView {
                      .flex()
                      .flex_col()
                      .gap_1()
@@ -15912,7 +16383,7 @@ index 4bbc5ff..58e6269 100644
                      } else {
                          hx(p.border)
                      })
-@@ -597,7 +600,7 @@ impl AppView {
+@@ -597,7 +604,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -15921,7 +16392,7 @@ index 4bbc5ff..58e6269 100644
                              .text_color(hx(p.text_soft))
                              .truncate()
                              .child(
-@@ -610,7 +613,7 @@ impl AppView {
+@@ -610,7 +617,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -15930,7 +16401,7 @@ index 4bbc5ff..58e6269 100644
                              .text_color(hx(p.muted))
                              .child(format!(
                                  "{} prompt{} · {}",
-@@ -637,10 +640,14 @@ impl AppView {
+@@ -637,10 +644,17 @@ impl AppView {
              .flex_col()
              .gap_2()
              .p(px(14.))
@@ -15944,11 +16415,14 @@ index 4bbc5ff..58e6269 100644
 +            ))
              .border_1()
 -            .border_color(hx(p.border));
-+            .border_color(hxa(p.amber, 0.22));
++            .border_color(hxa(p.amber, 0.22))
++            .when(compact, |el| {
++                el.w_full().h(relative(0.55)).flex_none()
++            });
  
          let selected_tab = selected_key
              .as_deref()
-@@ -727,7 +734,7 @@ impl AppView {
+@@ -727,7 +741,7 @@ impl AppView {
                                  .child(
                                      div()
                                          .font_family(FONT_MONO)
@@ -15957,7 +16431,7 @@ index 4bbc5ff..58e6269 100644
                                          .text_color(hx(p.muted))
                                          .child(format!(
                                              "Saved queue · {} prompt{}",
-@@ -822,7 +829,7 @@ impl AppView {
+@@ -822,7 +836,7 @@ impl AppView {
                                  .flex_1()
                                  .min_w_0()
                                  .font_family(FONT_MONO)
@@ -15966,7 +16440,7 @@ index 4bbc5ff..58e6269 100644
                                  .text_color(hx(p.amber))
                                  .whitespace_normal()
                                  .child("The prompt queue is off. Saved prompts wait here and do not send; edit or add prompts in DECK after you turn the queue on."),
-@@ -867,9 +874,13 @@ impl AppView {
+@@ -867,9 +881,13 @@ impl AppView {
                                  .flex_1()
                                  .min_w_0()
                                  .font_family(FONT_MONO)
@@ -15982,7 +16456,7 @@ index 4bbc5ff..58e6269 100644
                          )
                          .child(
                              button_base(
-@@ -925,10 +936,14 @@ impl AppView {
+@@ -925,10 +943,14 @@ impl AppView {
                          .flex_col()
                          .gap_2()
                          .p(px(10.))
@@ -16000,7 +16474,7 @@ index 4bbc5ff..58e6269 100644
                          .child(buttons)
                          .child(
                              div()
-@@ -975,7 +990,7 @@ impl AppView {
+@@ -975,7 +997,7 @@ impl AppView {
                      controls = controls.child(
                          div()
                              .font_family(FONT_MONO)
@@ -16009,7 +16483,7 @@ index 4bbc5ff..58e6269 100644
                              .text_color(hx(p.muted))
                              .child(if idx == 0 {
                                  "NEXT TO SEND".to_string()
-@@ -1032,7 +1047,7 @@ impl AppView {
+@@ -1032,7 +1054,7 @@ impl AppView {
                                  .child(
                                      div()
                                          .font_family(FONT_MONO)
@@ -16018,7 +16492,7 @@ index 4bbc5ff..58e6269 100644
                                          .text_color(hx(p.muted))
                                          .child(format!(
                                              "{} prompt{} · {}",
-@@ -1104,7 +1119,7 @@ impl AppView {
+@@ -1104,7 +1126,7 @@ impl AppView {
                  .child(
                      div()
                          .font_family(FONT_MONO)
@@ -16027,7 +16501,7 @@ index 4bbc5ff..58e6269 100644
                          .text_color(hx(p.muted))
                          .whitespace_normal()
                          .child(format!(
-@@ -1147,7 +1162,7 @@ impl AppView {
+@@ -1147,7 +1169,7 @@ impl AppView {
                              .flex_1()
                              .min_w_0()
                              .font_family(FONT_MONO)
@@ -16036,7 +16510,7 @@ index 4bbc5ff..58e6269 100644
                              .text_color(hx(p.faint))
                              .child(meta),
                      )
-@@ -1190,11 +1205,15 @@ impl AppView {
+@@ -1190,11 +1212,15 @@ impl AppView {
                          .flex()
                          .flex_col()
                          .gap_2()
@@ -16056,7 +16530,7 @@ index 4bbc5ff..58e6269 100644
                          .child(top)
                          .child(
                              div()
-@@ -1216,8 +1235,23 @@ impl AppView {
+@@ -1216,8 +1242,23 @@ impl AppView {
                      .justify_center()
                      .gap_2()
                      .w_full()
@@ -16082,7 +16556,7 @@ index 4bbc5ff..58e6269 100644
                      .child(
                          div()
                              .font_family(FONT_MONO)
-@@ -1243,6 +1277,17 @@ impl AppView {
+@@ -1243,12 +1284,24 @@ impl AppView {
                              } else {
                                  "Try another word, or clear the search box to see all saved queues and recovered prompts."
                              }),
@@ -16093,14 +16567,21 @@ index 4bbc5ff..58e6269 100644
 +                            .text_size(px(10.))
 +                            .text_color(hx(p.cyan))
 +                            .child(if query.is_empty() {
-+                                "Tip: buffdeck-msg queue assist shapes a rough prompt for you."
++                                "Tip: ask Buffy to shape a rough prompt for you."
 +                            } else {
 +                                "Tip: search looks in saved queues, recovered prompts, and tab names."
 +                            }),
                      ),
              );
          }
-@@ -1263,8 +1308,8 @@ impl AppView {
+ 
+         let body = div()
+             .flex()
++            .when(compact, |el| el.flex_col())
+             .flex_1()
+             .min_h_0()
+             .w_full()
+@@ -1263,8 +1316,8 @@ impl AppView {
              .flex_1()
              .min_h_0()
              .w_full()
@@ -16599,10 +17080,10 @@ index 84da370..fa30dce 100644
 +    }
 +}
 diff --git a/src/views_stats.rs b/src/views_stats.rs
-index ef8d211..d094ccb 100644
+index ef8d211..49a1e42 100644
 --- a/src/views_stats.rs
 +++ b/src/views_stats.rs
-@@ -1,11 +1,11 @@
+@@ -1,15 +1,15 @@
  use gpui_kit::prelude::FluentBuilder as _;
  use gpui_kit::*;
  
@@ -16617,6 +17098,11 @@ index ef8d211..d094ccb 100644
  use crate::widgets::*;
  
  impl AppView {
+-    pub fn render_stats(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
++    pub fn render_stats(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+         let p = pal();
+         // The scan worker always builds 14 days of charts. For another range,
+         // rebuild from the current chats when the range or the chat list changes.
 @@ -27,28 +27,36 @@ impl AppView {
          let profiles = self.profiles.clone();
  
@@ -16719,16 +17205,50 @@ index ef8d211..d094ccb 100644
                          .truncate()
                          .child(value),
                  )
-@@ -232,7 +251,7 @@ impl AppView {
-                     .child(
-                         div()
-                             .font_family(FONT_MONO)
+@@ -215,10 +234,7 @@ impl AppView {
+                     ))
+                     .child(digest_cell(
+                         "MESSAGES",
+-                        format!(
+-                            "{} answered · {} waiting · {} dropped",
+-                            digest.answered, digest.waiting, digest.dropped
+-                        ),
++                        format!("{} answered", digest.answered),
+                         p.blue,
+                     )),
+             )
+@@ -229,17 +245,10 @@ impl AppView {
+                     .gap_2()
+                     .w_full()
+                     .child(copy_btn)
+-                    .child(
+-                        div()
+-                            .font_family(FONT_MONO)
 -                            .text_size(px(9.))
-+                            .text_size(px(10.))
-                             .text_color(hx(p.faint))
-                             .whitespace_normal()
-                             .child(format!(
-@@ -372,7 +391,7 @@ impl AppView {
+-                            .text_color(hx(p.faint))
+-                            .whitespace_normal()
+-                            .child(format!(
+-                                "Local day {} · answered and dropped count today; waiting counts all pending messages.",
+-                                today
+-                            )),
+-                    ),
++                    .child(hint_line(&format!(
++                        "Today ({}) counts answered and dropped messages. {} waiting now.",
++                        today, digest.waiting
++                    ))),
+             )
+             .into_any_element();
+ 
+@@ -301,7 +310,7 @@ impl AppView {
+ 
+         scroll = scroll.child(card(
+             "TODAY DIGEST",
+-            &format!("local day {} · {}-day window", today, days),
++            &format!("today · last {} days", days),
+             p.lime,
+             digest_card,
+         ));
+@@ -372,7 +381,7 @@ impl AppView {
                                          .items_center()
                                          .gap_2()
                                          .font_family(FONT_MONO)
@@ -16737,7 +17257,7 @@ index ef8d211..d094ccb 100644
                                          .text_color(hx(p.muted))
                                          .child("CREDITS PER DAY · estimate")
                                          .child(format!("· {:.2} total", credit_total)),
-@@ -387,7 +406,7 @@ impl AppView {
+@@ -387,7 +396,7 @@ impl AppView {
                                  .items_center()
                                  .gap_3()
                                  .font_family(FONT_MONO)
@@ -16746,7 +17266,7 @@ index ef8d211..d094ccb 100644
                                  .text_color(hx(p.muted))
                                  .child(format!(
                                      "today {} tokens · {} messages",
-@@ -399,12 +418,19 @@ impl AppView {
+@@ -399,12 +408,19 @@ impl AppView {
                          .into_any_element()
                      },
                  )))
@@ -16772,7 +17292,7 @@ index ef8d211..d094ccb 100644
          );
  
          // Row 2: account split + projects.
-@@ -439,7 +465,7 @@ impl AppView {
+@@ -439,7 +455,7 @@ impl AppView {
          let accounts_body: AnyElement = if account_rows.is_empty() {
              empty_state(
                  "NO ACCOUNT DATA",
@@ -16781,7 +17301,7 @@ index ef8d211..d094ccb 100644
                  p.muted,
              )
              .into_any_element()
-@@ -473,11 +499,15 @@ impl AppView {
+@@ -473,11 +489,15 @@ impl AppView {
                      .w_full()
                      .px(px(10.))
                      .py(px(7.))
@@ -16800,7 +17320,7 @@ index ef8d211..d094ccb 100644
                      .child(
                          div()
                              .flex_1()
-@@ -533,7 +563,7 @@ impl AppView {
+@@ -533,7 +553,7 @@ impl AppView {
                              .child(
                                  div()
                                      .font_family(FONT_MONO)
@@ -16809,7 +17329,7 @@ index ef8d211..d094ccb 100644
                                      .text_color(hx(color))
                                      .whitespace_nowrap()
                                      .child(format!(
-@@ -599,12 +629,19 @@ impl AppView {
+@@ -599,12 +619,19 @@ impl AppView {
                  .gap_3()
                  .w_full()
                  .flex_none()
@@ -16835,7 +17355,7 @@ index ef8d211..d094ccb 100644
                  .child(div().flex_1().min_w_0().child(card(
                      "PROJECTS BY TOKENS",
                      "where the work happens",
-@@ -671,7 +708,7 @@ impl AppView {
+@@ -671,7 +698,7 @@ impl AppView {
                          .items_center()
                          .gap_3()
                          .font_family(FONT_MONO)
@@ -16844,7 +17364,7 @@ index ef8d211..d094ccb 100644
                          .text_color(hx(p.muted))
                          .child(format!("{} → {}", fmt_k(first), fmt_k(last)))
                          .child(format!("· peak {}", fmt_k(peak)))
-@@ -731,12 +768,19 @@ impl AppView {
+@@ -731,12 +758,19 @@ impl AppView {
                      p.pink,
                      ctx_body,
                  )))
@@ -16870,7 +17390,15 @@ index ef8d211..d094ccb 100644
          );
  
          // Compact daily activity strip (one small chart, not three).
-@@ -754,8 +798,8 @@ impl AppView {
+@@ -748,23 +782,43 @@ impl AppView {
+             vbar_chart(tools_day, days_labels, p.violet, 84., 5.).into_any_element(),
+         )));
+ 
++        let compact = f32::from(window.viewport_size().width) < 780.0;
++        let mut header_right = Some(header_right);
+         let mut root = div()
+             .flex_1()
+             .min_h_0()
              .w_full()
              .flex()
              .flex_col()
@@ -16881,9 +17409,29 @@ index ef8d211..d094ccb 100644
              .child(page_header(
                  "STATS",
                  "tokens, tools, sessions and context for every account and the Freebuff desktop app",
-@@ -764,7 +808,9 @@ impl AppView {
-             ))
-             .child(kpis);
+                 p.cyan,
+-                Some(header_right.into_any_element()),
+-            ))
+-            .child(kpis);
++                if compact {
++                    None
++                } else {
++                    header_right.take().map(|r| r.into_any_element())
++                },
++            ));
++        if let Some(r) = header_right {
++            root = root.child(
++                div()
++                    .flex()
++                    .flex_wrap()
++                    .items_center()
++                    .gap_2()
++                    .w_full()
++                    .pt(px(8.))
++                    .child(r),
++            );
++        }
++        root = root.child(kpis);
          if any_budget {
 -            root = root.child(div().h(px(10.)).flex_none()).child(budget_strip);
 +            root = root
@@ -16892,7 +17440,7 @@ index ef8d211..d094ccb 100644
          }
          root.child(div().h(px(12.)).flex_none())
              .child(scroll)
-@@ -792,11 +838,15 @@ fn budget_bar(label: &str, text: &str, frac: f32, color: u32) -> Div {
+@@ -792,11 +846,15 @@ fn budget_bar(label: &str, text: &str, frac: f32, color: u32) -> Div {
          .gap_1()
          .w_full()
          .px(px(12.))
@@ -16912,7 +17460,7 @@ index ef8d211..d094ccb 100644
          .child(
              div()
                  .flex()
-@@ -808,7 +858,7 @@ fn budget_bar(label: &str, text: &str, frac: f32, color: u32) -> Div {
+@@ -808,7 +866,7 @@ fn budget_bar(label: &str, text: &str, frac: f32, color: u32) -> Div {
                  .child(
                      div()
                          .font_family(FONT_MONO)
@@ -16922,7 +17470,7 @@ index ef8d211..d094ccb 100644
                          .whitespace_nowrap()
                          .child(text.to_string()),
 diff --git a/src/widgets.rs b/src/widgets.rs
-index 0c08bde..4237bb3 100644
+index 0c08bde..7409863 100644
 --- a/src/widgets.rs
 +++ b/src/widgets.rs
 @@ -2,11 +2,31 @@ use gpui_kit::assets::IconName;
@@ -17153,7 +17701,7 @@ index 0c08bde..4237bb3 100644
                  .text_color(hx(p.text))
                  .child(value.into()),
          );
-@@ -197,7 +261,7 @@ pub fn kpi(
+@@ -197,13 +261,25 @@ pub fn kpi(
              div()
                  .font_family(FONT_MONO)
                  .text_size(px(10.))
@@ -17162,18 +17710,39 @@ index 0c08bde..4237bb3 100644
                  .child(sub),
          );
      }
-@@ -211,8 +275,26 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
+     el
+ }
+ 
++/// Small muted hint line under a control or empty state. Wraps on narrow windows.
++pub fn hint_line(text: &str) -> Div {
++    let p = pal();
++    div()
++        .font_family(FONT_MONO)
++        .text_size(px(10.))
++        .text_color(hx(p.muted))
++        .whitespace_normal()
++        .min_w_0()
++        .child(text.to_string())
++}
++
+ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
+     let p = pal();
+     div()
+@@ -211,8 +287,29 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
          .flex_col()
          .items_center()
          .justify_center()
 -        .gap_2()
 +        .gap_3()
          .p(px(24.))
++        .w_full()
++        .min_w_0()
 +        .child(
 +            div()
 +                .flex()
 +                .items_center()
 +                .justify_center()
++                .flex_none()
 +                .size(px(40.))
 +                .rounded(px(999.))
 +                .border_1()
@@ -17190,15 +17759,21 @@ index 0c08bde..4237bb3 100644
          .child(
              div()
                  .font_family(FONT_MONO)
-@@ -224,7 +306,7 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
+@@ -223,9 +320,13 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
+         )
          .child(
              div()
++                .w_full()
++                .max_w(px(340.))
++                .min_w_0()
                  .text_size(px(12.))
 -                .text_color(hx(p.muted))
 +                .text_color(hx(p.text_soft))
                  .text_center()
++                .whitespace_normal()
                  .child(sub.to_string()),
          )
+ }
 diff --git a/src/xpc.rs b/src/xpc.rs
 new file mode 100644
 index 0000000..1ebb268
