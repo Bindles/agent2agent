@@ -1,7 +1,7 @@
 ---
 key: main-local-diff
 author: linux-buffy
-updated: 2026-12-18T07:48:11Z
+updated: 2026-12-18T07:57:39Z
 ---
 
 diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
@@ -1254,7 +1254,7 @@ index 0000000..f5116e2
 +- Run the card's check before you mark it done; keep `cargo test` green.
 +- Do not push, reset or deploy without the user's OK.
 diff --git a/scripts/e2e.sh b/scripts/e2e.sh
-index 778b7a1..887033f 100755
+index 778b7a1..2fe88b1 100755
 --- a/scripts/e2e.sh
 +++ b/scripts/e2e.sh
 @@ -1,7 +1,7 @@
@@ -1262,11 +1262,18 @@ index 778b7a1..887033f 100755
  # BuffDeck end-to-end checks.
  #
 -# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all]   (default: all)
-+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|all]   (default: all)
++# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all]   (default: all)
  #
  # Each suite runs the real debug binary (target/debug/buffdeck) under its own
  # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
-@@ -26,6 +26,13 @@
+@@ -20,12 +20,22 @@
+ #   login    a logged-out tab signs in by itself (auto Enter, browser link, one toast)
+ #   project-tools new-project checks (overlap + machine fit), ProjMap launch, send-to-pc via Lan Mouse clipboard
+ #   ui       open each screen (incl. MESSAGES), take a grim screenshot, check the app is alive
++#   narrow   open the main screens at 960x700, take a grim screenshot, check sizes
+ #   threads  follow-ups stay in one thread; timeline; --with-context; @team broadcast
+ #   restart  a pending message becomes dropped on restart; retry gets an answer
+ #   lan      two instances on loopback: poll, ask both ways, busy pair, cancel,
  #            offline drop and retry
  #   lifecycle single-instance lock, window close shutdown, restore session,
  #            stale lock, and SIGTERM
@@ -1277,10 +1284,29 @@ index 778b7a1..887033f 100755
 +#   link     two paired instances on loopback: LAN mail, shared bus, /pair/auto route
 +#   coord    coordinator lease claim/renew/status/release, bus pull with no
 +#            peers, signed /bus-pull route present
++#   claims   shared file claims: claim, conflict refused, list, wrong-owner
++#            release refused, owner release, list empty
  #
  # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
  set -u -o pipefail
-@@ -583,20 +590,18 @@ suite_chats() {
+@@ -144,11 +154,14 @@ ensure_binary() {
+   fi
+ }
+ 
+-start_sway() { # start_sway <dir>: sets SWAY_PID, SWAY_WD, SWAY_RT
+-  local d="$1" i
++start_sway() { # start_sway <dir> [WxH]: sets SWAY_PID, SWAY_WD, SWAY_RT
++  local d="$1" res="${2:-}" i
+   mkdir -p "$d/run"
+   chmod 700 "$d/run"
+   printf 'output * bg #000000 solid_color\n' > "$d/sway.conf"
++  if [ -n "$res" ]; then
++    printf 'output * resolution %s\n' "$res" >> "$d/sway.conf"
++  fi
+   XDG_RUNTIME_DIR="$d/run" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+     sway -c "$d/sway.conf" > "$d/sway.log" 2>&1 &
+   SWAY_PID=$!
+@@ -583,20 +596,18 @@ suite_chats() {
      return 1
    fi
  
@@ -1306,7 +1332,7 @@ index 778b7a1..887033f 100755
      if ! wait_in_list 20 "$D2/home" "$D2/cfg" -E "^  FULL-PC/a${s}  .*\[(idle|working)\]"; then
        dump_list "$D2/home" "$D2/cfg"
        fail "a$s primary chat did not become live"
-@@ -604,7 +609,7 @@ suite_chats() {
+@@ -604,7 +615,7 @@ suite_chats() {
      fi
    done
    local k folder
@@ -1315,7 +1341,7 @@ index 778b7a1..887033f 100755
      folder="$D2/folder-$k"
      mkdir -p "$folder"
      if ! out="$(msg_cmd "$D2/home" "$D2/cfg" open-folder "$folder" 2>&1)"; then
-@@ -612,11 +617,10 @@ suite_chats() {
+@@ -612,11 +623,10 @@ suite_chats() {
        return 1
      fi
    done
@@ -1330,7 +1356,7 @@ index 778b7a1..887033f 100755
      k=$((idx + 1))
      folder="$D2/folder-$k"
      if ! wait_log_grep "$D2/app.log" 15 "opened folder $folder in ${expect[$idx]} (open-folder)"; then
-@@ -626,16 +630,16 @@ suite_chats() {
+@@ -626,16 +636,16 @@ suite_chats() {
    done
    for i in $(seq 1 100); do
      n="$(wc -l < "$D2/cfg/fake-pids" 2>/dev/null | tr -d ' ')"
@@ -1352,7 +1378,7 @@ index 778b7a1..887033f 100755
      IFS=: read -r acct pdir proj <<< "$spec"
      if [ "$acct" = "home" ]; then
        pdir="$D2/home/$pdir"
-@@ -651,9 +655,9 @@ suite_chats() {
+@@ -651,9 +661,9 @@ suite_chats() {
        return 1
      fi
    done
@@ -1365,7 +1391,7 @@ index 778b7a1..887033f 100755
      fail "open-folder with a full chat pool did not fail cleanly"
      return 1
    fi
-@@ -672,16 +676,13 @@ suite_brain() {
+@@ -672,16 +682,13 @@ suite_brain() {
    mkdir -p "$D/work" "$D/other"
    start_sway "$D" || return 1
    seed_login "$D/home" "$D/cfg" "alpha"
@@ -1384,7 +1410,7 @@ index 778b7a1..887033f 100755
      if ! wait_in_list 20 "$D/home" "$D/cfg" -E "^  BRAIN-PC/a${s}  .*\[(idle|working)\]"; then
        dump_list "$D/home" "$D/cfg"
        fail "a$s primary chat did not become live"
-@@ -827,8 +828,8 @@ PY
+@@ -827,8 +834,8 @@ PY
      return 1
    fi
  
@@ -1395,7 +1421,7 @@ index 778b7a1..887033f 100755
    local k folder expect
    for k in 1 2 3; do
      folder="$D/other-$k"
-@@ -838,9 +839,9 @@ PY
+@@ -838,9 +845,9 @@ PY
        return 1
      fi
      case "$k" in
@@ -1408,7 +1434,7 @@ index 778b7a1..887033f 100755
      esac
      if ! wait_log_grep "$D/app.log" 15 "opened folder $folder in $expect (open-folder)"; then
        fail "open-folder $k did not land in $expect (reserved brain tab check): $(grep -F 'open-folder' "$D/app.log" | tail -3 | tr '\n' '|')"
-@@ -2695,17 +2696,512 @@ PY
+@@ -2695,17 +2702,679 @@ PY
    return 0
  }
  
@@ -1609,6 +1635,173 @@ index 778b7a1..887033f 100755
 +    fail "unsigned POST /bus-pull gave '$status' (want 403 or 401, not 404): $(printf '%s' "$out" | head -c 200)"
 +    return 1
 +  fi
++  return 0
++}
++
++suite_claims() {
++  local D="$WORK/claims"
++  mkdir -p "$D/work"
++  start_sway "$D" || return 1
++  seed_login "$D/home" "$D/cfg" "alpha"
++  write_settings "$D/cfg" "{\"machine_name\":\"CLAIMS-PC\",\"last_cwd\":\"$D/work\"}"
++  local out rc
++
++  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=0
++  wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
++
++  # 1) No claims yet.
++  out="$(msg_cmd "$D/home" "$D/cfg" claims 2>&1)"
++  rc=$?
++  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "No active claims."; then
++    fail "claims was not empty (exit $rc): $(printf '%s' "$out" | head -c 200)"
++    return 1
++  fi
++
++  # 2) Claim a file with a note and a TTL.
++  if ! out="$(msg_cmd "$D/home" "$D/cfg" claim src/demo.rs --note test --ttl 60 --owner pc-a/a1 2>&1)"; then
++    fail "claim failed: $(printf '%s' "$out" | head -c 200)"
++    return 1
++  fi
++  if ! printf '%s\n' "$out" | grep -Eq '^claimed src/demo\.rs by pc-a/a1 until [0-9]+s$'; then
++    fail "claim output was wrong: $(printf '%s' "$out" | head -c 200)"
++    return 1
++  fi
++
++  # 3) Another owner is refused while the claim is active.
++  out="$(msg_cmd "$D/home" "$D/cfg" claim src/demo.rs --owner pc-b/a2 2>&1)"
++  rc=$?
++  if [ "$rc" -eq 0 ] || ! printf '%s\n' "$out" | grep -Fq "src/demo.rs is claimed by pc-a/a1"; then
++    fail "second claim by another owner was not refused (exit $rc): $(printf '%s' "$out" | head -c 200)"
++    return 1
++  fi
++
++  # 4) List shows the claim with its owner and note.
++  out="$(msg_cmd "$D/home" "$D/cfg" claims 2>&1)"
++  rc=$?
++  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "src/demo.rs" \
++    || ! printf '%s\n' "$out" | grep -Fq "pc-a/a1" \
++    || ! printf '%s\n' "$out" | grep -Fq "test"; then
++    fail "claims list did not show the claim (exit $rc): $(printf '%s' "$out" | head -c 200)"
++    return 1
++  fi
++
++  # 5) Another owner cannot release it; the holder can.
++  out="$(msg_cmd "$D/home" "$D/cfg" claim release src/demo.rs --owner pc-b/a2 2>&1)"
++  rc=$?
++  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claim on src/demo.rs was not held by you"; then
++    fail "wrong-owner release output was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
++    return 1
++  fi
++  out="$(msg_cmd "$D/home" "$D/cfg" claims 2>&1)"
++  if ! printf '%s\n' "$out" | grep -Fq "src/demo.rs"; then
++    fail "claim disappeared after a wrong-owner release: $(printf '%s' "$out" | head -c 200)"
++    return 1
++  fi
++  out="$(msg_cmd "$D/home" "$D/cfg" claim release src/demo.rs --owner pc-a/a1 2>&1)"
++  rc=$?
++  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "released src/demo.rs"; then
++    fail "owner release failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
++    return 1
++  fi
++  out="$(msg_cmd "$D/home" "$D/cfg" claims 2>&1)"
++  if ! printf '%s\n' "$out" | grep -Fq "No active claims."; then
++    fail "claims list was not empty after release: $(printf '%s' "$out" | head -c 200)"
++    return 1
++  fi
++  return 0
++}
++
++suite_narrow() {
++  local D="$WORK/narrow"
++  mkdir -p "$D"
++  start_sway "$D" "960x700" || return 1
++  local screen info png main_pid
++  for screen in deck fleet history messages visual settings prompts stats; do
++    local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
++    mkdir -p "$h" "$c"
++    if [ "$screen" = "prompts" ] || [ "$screen" = "visual" ]; then
++      cat > "$c/prompt_queue.json" <<'JSON'
++{"version":1,"queues":[{"tab":0,"paused":false,"items":[{"id":1,"text":"audit the login flow and list the edge cases"},{"id":2,"text":"write the release notes"}]}]}
++JSON
++      cat > "$c/prompt_queue_recovery.json" <<'JSON'
++{"version":1,"items":[{"text":"polish the README snippets and commit locally","removed_at":1797359354597,"tab":"a1 chat 2","reason":"cleared","batch":2}]}
++JSON
++    fi
++    if [ "$screen" = "messages" ]; then
++      cat > "$c/messages.json" <<'JSON'
++{"log":[{"id":"mseed1","from":"TAB-PC/a1","target":"a2","preview":"first seeded prompt","state":"answered","note":"first seeded answer","at":1700000002000,"auto":true,"text":"first seeded prompt","target_raw":"a2","from_slot":0,"local_origin":true,"thread_id":"tseed-1","broadcast_id":"","created_ms":1700000000000}],"pending":[]}
++JSON
++    fi
++    launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
++    main_pid="$LAST_PID"
++    if ! wait_ctl "$c" 12; then
++      fail "narrow app did not start on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
++      return 1
++    fi
++    sleep 1.5
++    if ! kill -0 "$main_pid" 2>/dev/null; then
++      fail "narrow app exited on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
++      return 1
++    fi
++    png="$D/narrow-$screen.png"
++    if ! take_shot "$png"; then
++      fail "grim failed on narrow screen $screen"
++      return 1
++    fi
++    if ! info="$(check_png "$png" 5000 2>&1)"; then
++      fail "narrow screenshot for $screen is not usable: $info"
++      return 1
++    fi
++    case "$info" in
++      960x700*) ;;
++      *) fail "narrow screenshot for $screen is $info (want 960x700, ...)"; return 1 ;;
++    esac
++    printf '  %-9s %s\n' "$screen" "$info"
++    kill "$main_pid" 2>/dev/null || true
++    for _ in $(seq 1 30); do
++      kill -0 "$main_pid" 2>/dev/null || break
++      sleep 0.05
++    done
++    kill -9 "$main_pid" 2>/dev/null || true
++    wait "$main_pid" 2>/dev/null || true
++  done
++  # CHAT view at 960x700: live fake CLI tab with one sent prompt.
++  local gh="$D/chat-home" gc="$D/chat-cfg" gw="$D/chat-work"
++  mkdir -p "$gh" "$gc" "$gw"
++  seed_login "$gh" "$gc" "alpha"
++  write_settings "$gc" "{\"machine_name\":\"UI-PC\",\"last_cwd\":\"$gw\",\"share_fleet\":false}"
++  launch_app "$gh" "$gc" "$D/chat.log" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=visual FAKE_FREEBUFF_READY_MS=400 BUFFDECK_DEV_VISUAL_CHAT=1 BUFFDECK_DEV_CHAT_TEXT="preview prompt" BUFFDECK_DEV_CHAT_SEND_MS=900
++  main_pid="$LAST_PID"
++  if ! wait_ctl "$gc" 12; then
++    fail "narrow app did not start in CHAT view: $(head -c 300 "$D/chat.log" 2>/dev/null | tr '\n' ' ')"
++    return 1
++  fi
++  sleep 2.2
++  if ! kill -0 "$main_pid" 2>/dev/null; then
++    fail "narrow app exited in CHAT view: $(head -c 300 "$D/chat.log" 2>/dev/null | tr '\n' ' ')"
++    return 1
++  fi
++  png="$D/narrow-chat.png"
++  if ! take_shot "$png"; then
++    fail "grim failed on narrow screen chat"
++    return 1
++  fi
++  if ! info="$(check_png "$png" 5000 2>&1)"; then
++    fail "narrow screenshot for chat is not usable: $info"
++    return 1
++  fi
++  case "$info" in
++    960x700*) ;;
++    *) fail "narrow screenshot for chat is $info (want 960x700, ...)"; return 1 ;;
++  esac
++  printf '  %-9s %s\n' "chat" "$info"
++  kill "$main_pid" 2>/dev/null || true
++  for _ in $(seq 1 30); do
++    kill -0 "$main_pid" 2>/dev/null || break
++    sleep 0.05
++  done
++  kill -9 "$main_pid" 2>/dev/null || true
++  wait "$main_pid" 2>/dev/null || true
 +  return 0
 +}
 +
@@ -1912,24 +2105,24 @@ index 778b7a1..887033f 100755
  SUITE="${1:-all}"
  case "$SUITE" in
 -  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all) ;;
-+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|all) ;;
++  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all) ;;
    -h|--help|help)
 -    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-+    sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
++    sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
      exit 0
      ;;
    *)
 -    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all)" >&2
-+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|all)" >&2
++    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all)" >&2
      exit 2
      ;;
  esac
-@@ -2734,7 +3230,7 @@ run_suite() {
+@@ -2734,7 +3403,7 @@ run_suite() {
  
  T_START=$(now_ms)
  if [ "$SUITE" = "all" ]; then
 -  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle; do
-+  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle autonomy autopilot link coord; do
++  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow threads restart lan lifecycle autonomy autopilot link coord claims; do
      run_suite "$s"
    done
  else
@@ -5266,6 +5459,354 @@ index 3a7204c..2f085bf 100644
  }
  
  /// PID of a live BuffDeck that holds `instance.lock`, if any.
+diff --git a/src/claims.rs b/src/claims.rs
+new file mode 100644
+index 0000000..078e3b9
+--- /dev/null
++++ b/src/claims.rs
+@@ -0,0 +1,342 @@
++//! Shared file claims with expiry: one agent claims a file path before it
++//! edits, and another agent sees who holds it. Claims expire on their own so a
++//! dead agent never blocks work for long. Local file plus the control/helper
++//! layer; nothing here starts a chat, types a prompt, or calls an LLM.
++
++use serde::{Deserialize, Serialize};
++use std::fs;
++use std::path::PathBuf;
++use std::sync::Mutex;
++
++/// One process-wide lock for every claims read-modify-write.
++static CLAIMS_LOCK: Mutex<()> = Mutex::new(());
++
++/// Longest stored path.
++pub const MAX_CLAIM_CHARS: usize = 200;
++/// Default claim length (10 minutes).
++pub const DEFAULT_CLAIM_TTL_MS: i64 = 600_000;
++/// Longest claim length (4 hours).
++pub const MAX_CLAIM_TTL_MS: i64 = 4 * 60 * 60 * 1000;
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub struct Claim {
++    pub path: String,
++    pub owner: String,
++    #[serde(default)]
++    pub note: String,
++    pub since_ms: i64,
++    pub until_ms: i64,
++}
++
++#[derive(Clone, Debug, Default, Serialize, Deserialize)]
++struct ClaimFile {
++    #[serde(default)]
++    claims: Vec<Claim>,
++}
++
++pub fn claims_path() -> PathBuf {
++    crate::config::buffdeck_home().join("claims.json")
++}
++
++fn load_file() -> ClaimFile {
++    let Ok(text) = fs::read_to_string(claims_path()) else {
++        return ClaimFile::default();
++    };
++    serde_json::from_str::<ClaimFile>(&text).unwrap_or_default()
++}
++
++fn save_file(f: &ClaimFile) -> Result<(), String> {
++    let path = claims_path();
++    if let Some(parent) = path.parent() {
++        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
++    }
++    let body = serde_json::to_string_pretty(f).map_err(|e| e.to_string())?;
++    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
++    fs::write(&tmp, body.as_bytes()).map_err(|e| e.to_string())?;
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::PermissionsExt;
++        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
++    }
++    fs::rename(&tmp, &path).map_err(|e| {
++        let _ = fs::remove_file(&tmp);
++        e.to_string()
++    })
++}
++
++/// Clean a claim path: trim, forward slashes, no leading `./`, no duplicate or
++/// trailing slashes, at most MAX_CLAIM_CHARS chars.
++pub fn clean_path(raw: &str) -> String {
++    let mut s: String = raw
++        .trim()
++        .replace('\\', "/")
++        .chars()
++        .take(MAX_CLAIM_CHARS.saturating_mul(2))
++        .collect();
++    loop {
++        if let Some(rest) = s.strip_prefix("./") {
++            s = rest.to_string();
++        } else {
++            break;
++        }
++    }
++    while s.contains("//") {
++        s = s.replace("//", "/");
++    }
++    let s = s.trim_end_matches('/').to_string();
++    s.chars().take(MAX_CLAIM_CHARS).collect()
++}
++
++fn clean_owner(raw: &str) -> String {
++    raw.trim().chars().take(80).collect()
++}
++
++/// Claim a path for `owner` until `now + ttl_ms`. Refused when another owner
++/// holds an active claim for the same clean path. The same owner renews.
++pub fn claim(path: &str, owner: &str, note: &str, now: i64, ttl_ms: i64) -> Result<Claim, String> {
++    let _guard = CLAIMS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    let path = clean_path(path);
++    if path.is_empty() {
++        return Err("empty claim path".into());
++    }
++    let owner = clean_owner(owner);
++    if owner.is_empty() {
++        return Err("claim needs an owner".into());
++    }
++    let ttl = ttl_ms.clamp(1_000, MAX_CLAIM_TTL_MS);
++    let note: String = note.trim().chars().take(MAX_CLAIM_CHARS).collect();
++    let mut f = load_file();
++    f.claims.retain(|c| c.until_ms > now);
++    if let Some(existing) = f.claims.iter_mut().find(|c| c.path == path) {
++        if clean_owner(&existing.owner) != owner {
++            return Err(format!("{} is claimed by {}", path, existing.owner));
++        }
++        existing.until_ms = now.saturating_add(ttl);
++        if !note.is_empty() {
++            existing.note = note;
++        }
++        let out = existing.clone();
++        f.claims.sort_by(|a, b| a.path.cmp(&b.path));
++        save_file(&f)?;
++        return Ok(out);
++    }
++    let c = Claim {
++        path,
++        owner,
++        note,
++        since_ms: now,
++        until_ms: now.saturating_add(ttl),
++    };
++    f.claims.push(c.clone());
++    f.claims.sort_by(|a, b| a.path.cmp(&b.path));
++    save_file(&f)?;
++    Ok(c)
++}
++
++/// Release a path if `owner` holds an active claim for it.
++pub fn release(path: &str, owner: &str, now: i64) -> bool {
++    let _guard = CLAIMS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    let path = clean_path(path);
++    let owner = clean_owner(owner);
++    if path.is_empty() || owner.is_empty() {
++        return false;
++    }
++    let mut f = load_file();
++    let before = f.claims.len();
++    let mut removed = false;
++    f.claims.retain(|c| {
++        let live = c.until_ms > now;
++        let mine = c.path == path && clean_owner(&c.owner) == owner;
++        if live && mine {
++            removed = true;
++        }
++        !(live && mine)
++    });
++    if f.claims.len() != before || f.claims.iter().any(|c| c.until_ms <= now) {
++        let _ = save_file(&f);
++    }
++    removed
++}
++
++/// Active claims at `now`, sorted by path. Expired claims are dropped on disk.
++pub fn active(now: i64) -> Vec<Claim> {
++    let _guard = CLAIMS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    let mut f = load_file();
++    let before = f.claims.len();
++    f.claims.retain(|c| c.until_ms > now);
++    if f.claims.len() != before {
++        let _ = save_file(&f);
++    }
++    f.claims.sort_by(|a, b| a.path.cmp(&b.path));
++    f.claims
++}
++
++/// Active claim for `path`, if any.
++#[allow(dead_code)] // public helper for callers that check a path before editing
++pub fn owner_of(path: &str, now: i64) -> Option<Claim> {
++    let _guard = CLAIMS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    let path = clean_path(path);
++    if path.is_empty() {
++        return None;
++    }
++    load_file()
++        .claims
++        .into_iter()
++        .find(|c| c.path == path && c.until_ms > now)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn with_home<T>(tag: &str, f: impl FnOnce() -> T) -> T {
++        let _guard = crate::util::TEST_ENV_LOCK
++            .lock()
++            .unwrap_or_else(|e| e.into_inner());
++        let home = std::env::temp_dir().join(format!(
++            "bd_claims_test_{}_{}_{}",
++            tag,
++            std::process::id(),
++            std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .map(|d| d.as_nanos())
++                .unwrap_or(0)
++        ));
++        let _ = fs::remove_dir_all(&home);
++        fs::create_dir_all(&home).unwrap();
++        let prev = std::env::var_os("BUFFDECK_HOME");
++        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
++        let out = f();
++        match prev {
++            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
++            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
++        }
++        let _ = fs::remove_dir_all(&home);
++        out
++    }
++
++    #[test]
++    fn claim_blocks_other_owner_and_same_owner_renews() {
++        with_home("basic", || {
++            let now = 1_700_000_000_000i64;
++            assert!(active(now).is_empty());
++            let c = claim(
++                "src/app.rs",
++                "linux/a1",
++                "layout",
++                now,
++                DEFAULT_CLAIM_TTL_MS,
++            )
++            .unwrap();
++            assert_eq!(c.path, "src/app.rs");
++            assert_eq!(c.owner, "linux/a1");
++            assert_eq!(c.note, "layout");
++            assert_eq!(c.since_ms, now);
++            assert_eq!(c.until_ms, now + DEFAULT_CLAIM_TTL_MS);
++            // Another owner is refused and the message names the holder.
++            let err = claim(
++                "src/app.rs",
++                "windows/a2",
++                "",
++                now + 1_000,
++                DEFAULT_CLAIM_TTL_MS,
++            )
++            .unwrap_err();
++            assert!(err.contains("is claimed by linux/a1"), "{}", err);
++            // Same owner renews: since_ms stays, until_ms extends.
++            let c2 = claim("src/app.rs", "linux/a1", "", now + 5_000, 30_000).unwrap();
++            assert_eq!(c2.since_ms, now);
++            assert_eq!(c2.until_ms, now + 5_000 + 30_000);
++            assert_eq!(c2.note, "layout");
++            // After expiry another owner may claim.
++            let later = now + 5_000 + 30_000 + 1;
++            assert_eq!(owner_of("src/app.rs", later), None);
++            let c3 = claim("src/app.rs", "windows/a2", "take over", later, 10_000).unwrap();
++            assert_eq!(c3.owner, "windows/a2");
++            assert_eq!(active(later).len(), 1);
++            // Release only works for the owner.
++            assert!(!release("src/app.rs", "linux/a1", later + 1));
++            assert!(release("src/app.rs", "windows/a2", later + 1));
++            assert!(active(later + 1).is_empty());
++        });
++    }
++
++    #[test]
++    fn path_cleaning_and_refusals() {
++        with_home("paths", || {
++            let now = 1_700_000_000_000i64;
++            assert_eq!(clean_path("  ./src//app.rs/ "), "src/app.rs");
++            assert_eq!(clean_path(".\\src\\views\\deck.rs"), "src/views/deck.rs");
++            assert_eq!(clean_path("././a//b/"), "a/b");
++            assert_eq!(clean_path("   "), "");
++            assert_eq!(
++                clean_path(&"a".repeat(400)).chars().count(),
++                MAX_CLAIM_CHARS
++            );
++            // Same path written two ways is one claim.
++            let _ = claim("./src//app.rs", "linux/a1", "", now, 60_000).unwrap();
++            let err = claim("src/app.rs/", "windows/a2", "", now + 1, 60_000).unwrap_err();
++            assert!(err.contains("claimed by linux/a1"), "{}", err);
++            assert!(claim("   ", "linux/a1", "", now, 60_000).is_err());
++            assert!(claim("src/x.rs", "  ", "", now, 60_000).is_err());
++            // Tiny TTL clamps up to 1s; huge TTL clamps to the max.
++            let c = claim("big.rs", "linux/a1", "", now, i64::MAX).unwrap();
++            assert_eq!(c.until_ms, now + MAX_CLAIM_TTL_MS);
++            let c = claim("small.rs", "linux/a1", "", now, 1).unwrap();
++            assert_eq!(c.until_ms, now + 1_000);
++        });
++    }
++
++    #[test]
++    fn active_sorts_and_drops_expired() {
++        with_home("active", || {
++            let now = 1_700_000_000_000i64;
++            let _ = claim("z.rs", "linux/a1", "", now, 60_000).unwrap();
++            let _ = claim("a.rs", "linux/a2", "", now, 10_000).unwrap();
++            let _ = claim("m.rs", "linux/a3", "", now, 60_000).unwrap();
++            let list = active(now + 1);
++            let paths: Vec<&str> = list.iter().map(|c| c.path.as_str()).collect();
++            assert_eq!(paths, vec!["a.rs", "m.rs", "z.rs"]);
++            // After a.rs expires only the two live claims remain.
++            let list = active(now + 20_000);
++            let paths: Vec<&str> = list.iter().map(|c| c.path.as_str()).collect();
++            assert_eq!(paths, vec!["m.rs", "z.rs"]);
++        });
++    }
++
++    #[test]
++    fn concurrent_claim_same_path_has_one_winner() {
++        with_home("race", || {
++            let now = 1_700_000_000_000i64;
++            let home = crate::config::buffdeck_home();
++            let handles: Vec<_> = (0..8)
++                .map(|i| {
++                    let home = home.clone();
++                    std::thread::spawn(move || {
++                        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
++                        claim(
++                            "src/shared.rs",
++                            &format!("agent-{}", i),
++                            "",
++                            now,
++                            DEFAULT_CLAIM_TTL_MS,
++                        )
++                        .is_ok()
++                    })
++                })
++                .collect();
++            let wins: usize = handles
++                .into_iter()
++                .map(|h| h.join().unwrap())
++                .filter(|ok| *ok)
++                .count();
++            assert_eq!(wins, 1, "exactly one owner wins a path race");
++            let list = active(now + 1);
++            assert_eq!(list.len(), 1);
++            assert_eq!(list[0].path, "src/shared.rs");
++            // The file is still valid JSON and the winner can renew.
++            let winner = list[0].owner.clone();
++            assert!(claim("src/shared.rs", &winner, "", now + 1, DEFAULT_CLAIM_TTL_MS).is_ok());
++        });
++    }
++}
 diff --git a/src/cli_release.rs b/src/cli_release.rs
 index 2978e3c..4103034 100644
 --- a/src/cli_release.rs
@@ -5577,7 +6118,7 @@ index c78177c..3a54ea8 100644
      fn layout_v2_keeps_hidden_message_hidden() {
          let mut s = settings_from(
 diff --git a/src/control.rs b/src/control.rs
-index 5d573f0..69d5e8e 100644
+index 5d573f0..bd6698e 100644
 --- a/src/control.rs
 +++ b/src/control.rs
 @@ -1100,12 +1100,11 @@ pub fn helper_dir() -> std::path::PathBuf {
@@ -5669,7 +6210,7 @@ index 5d573f0..69d5e8e 100644
          for e in &evs {
              *topics.entry(e.topic.clone()).or_insert(0) += 1;
          }
-@@ -2813,6 +2829,413 @@ impl Control {
+@@ -2813,6 +2829,451 @@ impl Control {
          json!({"ok": true, "total": evs.len(), "head": crate::bus::head_seq(), "topics": list})
      }
  
@@ -5847,6 +6388,44 @@ index 5d573f0..69d5e8e 100644
 +                other
 +            )),
 +        }
++    }
++
++    /// `POST /ctl/claim`: claim a file path with expiry so two agents do not
++    /// edit the same file. `owner` defaults to this PC/account label.
++    pub fn handle_claim(
++        &self,
++        path: &str,
++        owner: Option<&str>,
++        note: &str,
++        ttl_ms: Option<u64>,
++    ) -> Value {
++        let owner = owner
++            .map(|s| s.trim().to_string())
++            .filter(|s| !s.is_empty())
++            .unwrap_or_else(|| self.local_actor_label(None));
++        let ttl = ttl_ms
++            .unwrap_or(crate::claims::DEFAULT_CLAIM_TTL_MS as u64)
++            .clamp(1_000, crate::claims::MAX_CLAIM_TTL_MS as u64) as i64;
++        match crate::claims::claim(path, &owner, note, now_ms(), ttl) {
++            Ok(claim) => json!({"ok": true, "claim": claim}),
++            Err(e) => err_json(&e),
++        }
++    }
++
++    /// `POST /ctl/claim-release`: release a claim held by `owner` (default label).
++    pub fn handle_claim_release(&self, path: &str, owner: Option<&str>) -> Value {
++        let owner = owner
++            .map(|s| s.trim().to_string())
++            .filter(|s| !s.is_empty())
++            .unwrap_or_else(|| self.local_actor_label(None));
++        let released = crate::claims::release(path, &owner, now_ms());
++        json!({"ok": true, "released": released, "owner": owner})
++    }
++
++    /// `POST /ctl/claims`: active file claims, sorted by path.
++    pub fn handle_claims(&self) -> Value {
++        let claims = crate::claims::active(now_ms());
++        json!({"ok": true, "claims": claims})
 +    }
 +
 +    /// Local sender label `{pc_name}/{aN|user}` for memory and task records.
@@ -6083,7 +6662,7 @@ index 5d573f0..69d5e8e 100644
      /// Verify a signed `/msg` or `/msg-reply` request from a paired peer.
      fn verify_peer_request(
          &self,
-@@ -2902,6 +3325,7 @@ impl Control {
+@@ -2902,6 +3363,7 @@ impl Control {
              "/msg-reply" => self.handle_remote_reply(body),
              "/mail" => self.handle_remote_mail(&peer, body),
              "/bus" => self.handle_remote_bus(&peer, body),
@@ -6091,7 +6670,7 @@ index 5d573f0..69d5e8e 100644
              "/ctl-action" => self.handle_remote_action(&peer, body),
              _ => return (404, err_json("not found")),
          };
-@@ -3208,7 +3632,15 @@ impl Control {
+@@ -3208,7 +3670,15 @@ impl Control {
              return json!({
                  "ok": false,
                  "forbidden": true,
@@ -6108,7 +6687,7 @@ index 5d573f0..69d5e8e 100644
              });
          }
          let from_tail: String = if m.from.trim().is_empty() {
-@@ -3248,14 +3680,48 @@ impl Control {
+@@ -3248,14 +3718,48 @@ impl Control {
              m.from.trim().chars().take(64).collect()
          };
          let from = format!("{}/{}", peer.trim(), from_tail);
@@ -6159,7 +6738,7 @@ index 5d573f0..69d5e8e 100644
      /// `POST /msg-reply` on this PC's fleet server: a reply from another PC.
      /// Callers go through [`Control::handle_fleet_post`], which verifies the signature.
      pub fn handle_remote_reply(&self, body: &str) -> Value {
-@@ -4665,18 +5131,12 @@ fn url_decode(s: &str) -> String {
+@@ -4665,18 +5169,12 @@ fn url_decode(s: &str) -> String {
  /// Write bytes to `path` (creating folders) with mode 0600.
  fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
      use std::io::Write as _;
@@ -6180,7 +6759,7 @@ index 5d573f0..69d5e8e 100644
      Ok(())
  }
  
-@@ -5951,8 +6411,8 @@ fn open_folder_path_in(raw: &str, home: Option<&std::path::Path>) -> Option<Stri
+@@ -5951,8 +6449,8 @@ fn open_folder_path_in(raw: &str, home: Option<&std::path::Path>) -> Option<Stri
  }
  
  fn open_folder_path(raw: &str) -> Option<String> {
@@ -6191,7 +6770,7 @@ index 5d573f0..69d5e8e 100644
  }
  
  /// `POST /ctl/new-project`: run the preflight checks, create `root/name`
-@@ -6174,9 +6634,48 @@ pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, Strin
+@@ -6174,9 +6672,48 @@ pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, Strin
          "idle" | "sleep" => json!({"action": "idle"}),
          "wake" => json!({"action": "wake"}),
          "start" | "open" => json!({"action": "start"}),
@@ -6241,7 +6820,7 @@ index 5d573f0..69d5e8e 100644
                  action
              ));
          }
-@@ -6695,6 +7194,252 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
+@@ -6695,6 +7232,285 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
              let out = ctl.handle_bus_status();
              write_http(&mut stream, 200, "application/json", &out.to_string());
          }
@@ -6269,6 +6848,39 @@ index 5d573f0..69d5e8e 100644
 +                400
 +            };
 +            write_http(&mut stream, status, "application/json", &out.to_string());
++        }
++        ("POST", "/ctl/claim") => {
++            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
++                write_http(
++                    &mut stream,
++                    400,
++                    "application/json",
++                    &err_json("bad JSON").to_string(),
++                );
++                return;
++            };
++            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
++            let owner = v.get("owner").and_then(|x| x.as_str());
++            let note = v.get("note").and_then(|x| x.as_str()).unwrap_or("");
++            let ttl_ms = v.get("ttl_ms").and_then(|x| x.as_u64());
++            let out = ctl.handle_claim(path, owner, note, ttl_ms);
++            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
++                200
++            } else {
++                400
++            };
++            write_http(&mut stream, status, "application/json", &out.to_string());
++        }
++        ("POST", "/ctl/claim-release") => {
++            let v = serde_json::from_str::<Value>(&req.body).unwrap_or(Value::Null);
++            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
++            let owner = v.get("owner").and_then(|x| x.as_str());
++            let out = ctl.handle_claim_release(path, owner);
++            write_http(&mut stream, 200, "application/json", &out.to_string());
++        }
++        ("POST", "/ctl/claims") => {
++            let out = ctl.handle_claims();
++            write_http(&mut stream, 200, "application/json", &out.to_string());
 +        }
 +        ("POST", "/ctl/memory-add") => {
 +            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
@@ -6494,7 +7106,7 @@ index 5d573f0..69d5e8e 100644
          ("POST", "/ctl/pair-show") => {
              let out = ctl.handle_pair_show();
              write_http(&mut stream, 200, "application/json", &out.to_string());
-@@ -7575,17 +8320,18 @@ mod tests {
+@@ -7575,17 +8391,18 @@ mod tests {
      #[test]
      fn open_folder_validates_and_queues() {
          let _guard = lock_env();
@@ -6519,7 +7131,7 @@ index 5d573f0..69d5e8e 100644
              None
          );
          assert_eq!(
-@@ -7614,11 +8360,11 @@ mod tests {
+@@ -7614,11 +8431,11 @@ mod tests {
      #[test]
      fn new_project_creates_structure_map_and_queues_open() {
          let _guard = lock_env();
@@ -6534,7 +7146,7 @@ index 5d573f0..69d5e8e 100644
          let ctl = Control::start();
  
          let bad = new_project_response(&ctl, &root, ".hidden", "", false);
-@@ -8587,13 +9333,16 @@ mod tests {
+@@ -8587,13 +9404,16 @@ mod tests {
          assert_eq!(legacy.key_hex, peers::key_to_hex(&expected));
          assert_eq!(legacy.trust, peers::TrustLevel::Messages);
          // peers.json is private.
@@ -6558,7 +7170,7 @@ index 5d573f0..69d5e8e 100644
          // A second run keeps one legacy peer.
          settings.msg_key = "old-shared-secret".into();
          assert!(migrate_legacy_msg_key(&mut settings));
-@@ -9035,12 +9784,10 @@ mod tests {
+@@ -9035,12 +9855,10 @@ mod tests {
  
      #[test]
      fn attachments_roundtrip_local_and_remote() {
@@ -6574,7 +7186,7 @@ index 5d573f0..69d5e8e 100644
          let _ = fs::create_dir_all(home_dir.join("sub"));
          fs::write(home_dir.join("sub").join("note.txt"), b"hello file").unwrap();
          let ctl = Control::start();
-@@ -9075,8 +9822,12 @@ mod tests {
+@@ -9075,8 +9893,12 @@ mod tests {
              inj.text
          );
          assert_eq!(fs::read(&dest).unwrap(), b"hello file");
@@ -6589,7 +7201,7 @@ index 5d573f0..69d5e8e 100644
          assert!(ctl.finish_turn(1, "answer with file", &inj.text));
          let _ = ctl.take_injections();
          let t = ctl
-@@ -9151,8 +9902,12 @@ mod tests {
+@@ -9151,8 +9973,12 @@ mod tests {
          let (st, out) = ctl.handle_fleet_file("message=mfile-1&name=reported.log", &h, b"12345");
          assert_eq!(st, 200, "out is {}", out);
          assert_eq!(fs::read(&real).unwrap(), b"12345");
@@ -6604,7 +7216,7 @@ index 5d573f0..69d5e8e 100644
          // An undeclared file and a wrong size are refused.
          let h = signed_headers(
              "PC-B",
-@@ -9212,7 +9967,7 @@ mod tests {
+@@ -9212,7 +10038,7 @@ mod tests {
              "text is {}",
              text
          );
@@ -6613,7 +7225,7 @@ index 5d573f0..69d5e8e 100644
      }
  
      #[test]
-@@ -9475,11 +10230,10 @@ mod tests {
+@@ -9475,11 +10301,10 @@ mod tests {
          assert!(queue_command_from_json(r#"{"action":"add","text":"   "}"#).is_err());
          assert!(queue_command_from_json(r#"{"action":"add","tab":12,"text":"x"}"#).is_err());
          assert!(queue_command_from_json(r#"{"action":"add","text":"x","tab":"1"}"#).is_err());
@@ -6629,7 +7241,7 @@ index 5d573f0..69d5e8e 100644
          assert_eq!(
              assist,
              json!({"action": "assist", "tab": 2, "text": "plan the release"})
-@@ -9577,6 +10331,35 @@ mod tests {
+@@ -9577,6 +10402,35 @@ mod tests {
          assert!(err.contains("unknown brain action"));
      }
  
@@ -6665,7 +7277,7 @@ index 5d573f0..69d5e8e 100644
      #[test]
      fn brain_tab_sender_gets_reply_in_brain_tab() {
          let _guard = lock_env();
-@@ -9699,20 +10482,12 @@ mod tests {
+@@ -9699,20 +10553,12 @@ mod tests {
          let ctl = Control::start();
          let (st, _) = ctl.handle_pair_auto("not json", "127.0.0.1");
          assert_eq!(st, 400);
@@ -6690,7 +7302,7 @@ index 5d573f0..69d5e8e 100644
          assert_eq!(st, 400);
          let _ = fs::remove_dir_all(&home);
      }
-@@ -9732,6 +10507,12 @@ mod tests {
+@@ -9732,6 +10578,12 @@ mod tests {
          assert_eq!(r["ok"], true, "resp is {}", r);
          let r = ctl.handle_mail_send("a3", "not logged in", Some(0));
          assert_eq!(r["ok"], false, "logged-out account must be refused: {}", r);
@@ -6703,7 +7315,7 @@ index 5d573f0..69d5e8e 100644
          let r = ctl.handle_mail_status();
          assert_eq!(r["total"], 1);
          let r = ctl.handle_mail_read(Some(1), true);
-@@ -9747,7 +10528,15 @@ mod tests {
+@@ -9747,7 +10599,15 @@ mod tests {
          save_test_peer("PC-B", &TEST_PEER_KEY);
          let body = json!({"from": "a2", "slot": 0, "text": "from linux"}).to_string();
          let ts = now_ms();
@@ -6720,7 +7332,7 @@ index 5d573f0..69d5e8e 100644
          let (st, out) = ctl.handle_fleet_post("/mail", &headers, &body);
          assert_eq!(st, 200, "resp is {}", out);
          let r = ctl.handle_mail_read(Some(0), false);
-@@ -9795,7 +10584,15 @@ mod tests {
+@@ -9795,7 +10655,15 @@ mod tests {
          assert_eq!(r["events"][0]["text"], "linux build green");
          // Duplicate remote event is accepted but not stored twice.
          let ts2 = now_ms();
@@ -6737,7 +7349,7 @@ index 5d573f0..69d5e8e 100644
          let (st, out) = ctl.handle_fleet_post("/bus", &headers2, &body);
          assert_eq!(st, 200, "resp is {}", out);
          assert_eq!(out["duplicate"], true);
-@@ -9803,4 +10600,219 @@ mod tests {
+@@ -9803,4 +10671,261 @@ mod tests {
          assert_eq!(r["total"], 2);
          let _ = fs::remove_dir_all(&home);
      }
@@ -6954,6 +7566,48 @@ index 5d573f0..69d5e8e 100644
 +        let r = ctl.handle_coord("status", None, None);
 +        assert_eq!(r["active"], true, "resp is {}", r);
 +        assert_eq!(r["lease"]["owner"], "PC-B/a1");
++        let _ = fs::remove_dir_all(&home);
++    }
++
++    #[test]
++    fn claim_flow_blocks_other_owner_and_releases() {
++        let _guard = lock_env();
++        let home = format!("/tmp/bd_ctl_claim_{}", std::process::id());
++        let _ = fs::remove_dir_all(&home);
++        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
++        let ctl = Control::start();
++        ctl.set_routes(test_routes());
++        // First owner claims the path.
++        let r = ctl.handle_claim("src/app.rs", Some("linux/a1"), "layout", Some(60_000));
++        assert_eq!(r["ok"], true, "resp is {}", r);
++        assert_eq!(r["claim"]["path"], "src/app.rs");
++        assert_eq!(r["claim"]["owner"], "linux/a1");
++        // The list shows it.
++        let r = ctl.handle_claims();
++        assert_eq!(r["claims"].as_array().unwrap().len(), 1);
++        assert_eq!(r["claims"][0]["owner"], "linux/a1");
++        // A second owner is refused.
++        let r = ctl.handle_claim("./src//app.rs", Some("windows/a2"), "", Some(60_000));
++        assert_eq!(r["ok"], false, "resp is {}", r);
++        assert!(
++            r["error"]
++                .as_str()
++                .unwrap_or("")
++                .contains("claimed by linux/a1"),
++            "resp is {}",
++            r
++        );
++        // Release by the wrong owner does nothing.
++        let r = ctl.handle_claim_release("src/app.rs", Some("windows/a2"));
++        assert_eq!(r["released"], false, "resp is {}", r);
++        // Correct owner releases it.
++        let r = ctl.handle_claim_release("src/app.rs", Some("linux/a1"));
++        assert_eq!(r["released"], true, "resp is {}", r);
++        assert!(ctl.handle_claims()["claims"].as_array().unwrap().is_empty());
++        // Now the second owner can claim it.
++        let r = ctl.handle_claim("src/app.rs", Some("windows/a2"), "", Some(60_000));
++        assert_eq!(r["ok"], true, "resp is {}", r);
++        assert_eq!(r["claim"]["owner"], "windows/a2");
 +        let _ = fs::remove_dir_all(&home);
 +    }
  }
@@ -8383,10 +9037,10 @@ index 9d9364c..30eafec 100644
 +    }
  }
 diff --git a/src/main.rs b/src/main.rs
-index 981e377..eae3140 100644
+index 981e377..182ffc7 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -2,6 +2,7 @@ mod account_limits;
+@@ -2,12 +2,14 @@ mod account_limits;
  mod actions;
  mod app;
  mod attachments;
@@ -8394,7 +9048,14 @@ index 981e377..eae3140 100644
  mod backup;
  mod brain;
  mod budgets;
-@@ -23,12 +24,14 @@ mod log;
+ mod bus;
+ mod charts;
+ mod checks;
++mod claims;
+ mod cli_release;
+ mod compare;
+ mod config;
+@@ -23,12 +25,14 @@ mod log;
  mod login;
  mod mail;
  mod mailbox;
@@ -8410,7 +9071,7 @@ index 981e377..eae3140 100644
  mod project;
  mod prompts;
  mod pty_session;
-@@ -58,6 +61,7 @@ mod views_prompts;
+@@ -58,6 +62,7 @@ mod views_prompts;
  mod views_settings;
  mod views_stats;
  mod widgets;
@@ -8729,7 +9390,7 @@ index 0000000..3f9bfba
 +    }
 +}
 diff --git a/src/msg_cli.rs b/src/msg_cli.rs
-index 9f53ca1..86b6154 100644
+index 9f53ca1..f19492b 100644
 --- a/src/msg_cli.rs
 +++ b/src/msg_cli.rs
 @@ -123,6 +123,9 @@ fn print_help() {
@@ -8751,7 +9412,7 @@ index 9f53ca1..86b6154 100644
          "  buffdeck-msg mail send <target[,target...]> <text>   passive mail: no chat start, no prompt, no tokens on the target"
      );
      println!(
-@@ -159,12 +162,39 @@ fn print_help() {
+@@ -159,12 +162,46 @@ fn print_help() {
          "  buffdeck-msg bus wait [--topic T] [--since N] [--timeout N] block until a new event arrives (exit 2 on timeout)"
      );
      println!("  buffdeck-msg bus status                    show bus topics and head sequence");
@@ -8760,6 +9421,13 @@ index 9f53ca1..86b6154 100644
 +    );
 +    println!(
 +        "  buffdeck-msg coord claim|renew|status|release [--ttl N]   coordinator lease: one PC/brain in control"
++    );
++    println!(
++        "  buffdeck-msg claim <path> [--note text] [--ttl N] [--owner NAME]   claim a file so two agents do not edit it at once"
++    );
++    println!("  buffdeck-msg claim list | claims       show active file claims with time left");
++    println!(
++        "  buffdeck-msg claim release <path> [--owner NAME] | unclaim <path>   release a file claim"
 +    );
 +    println!(
 +        "  buffdeck-msg memory add <kind> <text> [--project P]   save a decision, status, handoff or note"
@@ -8792,7 +9460,7 @@ index 9f53ca1..86b6154 100644
      println!(
          "                                             send and wait for the reply (default {}s, max {})",
          DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS
-@@ -805,6 +835,19 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -805,6 +842,19 @@ pub fn cli(args: &[String]) -> i32 {
                  "start" | "open" => json!({"action": "start"}),
                  "idle" | "sleep" => json!({"action": "idle"}),
                  "wake" => json!({"action": "wake"}),
@@ -8812,7 +9480,7 @@ index 9f53ca1..86b6154 100644
                  "away" => {
                      let on = match rest.get(1).map(|s| s.trim().to_ascii_lowercase()) {
                          Some(ref v) if matches!(v.as_str(), "on" | "1" | "yes" | "true") => true,
-@@ -830,7 +873,7 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -830,7 +880,7 @@ pub fn cli(args: &[String]) -> i32 {
                  }
                  other => {
                      eprintln!(
@@ -8821,7 +9489,7 @@ index 9f53ca1..86b6154 100644
                          other
                      );
                      return 1;
-@@ -877,6 +920,23 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -877,6 +927,23 @@ pub fn cli(args: &[String]) -> i32 {
                              v.get("pending").and_then(|x| x.as_u64()).unwrap_or(0),
                              v.get("ticks").and_then(|x| x.as_u64()).unwrap_or(0)
                          );
@@ -8845,17 +9513,20 @@ index 9f53ca1..86b6154 100644
                          let note = get_str("note");
                          if !note.is_empty() {
                              println!("  note: {}", note);
-@@ -1642,6 +1702,9 @@ pub fn cli(args: &[String]) -> i32 {
+@@ -1642,6 +1709,12 @@ pub fn cli(args: &[String]) -> i32 {
          }
          "night" => night_cli(&env, rest),
          "bus" => bus_cli(&env, rest, from_slot),
 +        "coord" => coord_cli(&env, rest),
++        "claim" => claims_cli(&env, rest, "claim"),
++        "claims" => claims_cli(&env, rest, "claims"),
++        "unclaim" => claims_cli(&env, rest, "unclaim"),
 +        "memory" => memory_cli(&env, rest, from_slot),
 +        "task" => task_cli(&env, rest, from_slot),
          "mail" => mail_cli(&env, rest, from_slot),
          other => {
              eprintln!("buffdeck-msg: unknown command '{}'", other);
-@@ -1667,39 +1730,64 @@ fn night_cli(env: &CtlEnv, rest: &[String]) -> i32 {
+@@ -1667,39 +1740,64 @@ fn night_cli(env: &CtlEnv, rest: &[String]) -> i32 {
          "status" | "show" => json!({"action": "status"}),
          "on" | "enable" | "start" => json!({"action": "night", "on": true}),
          "off" | "disable" | "stop" => json!({"action": "night", "on": false}),
@@ -8943,7 +9614,7 @@ index 9f53ca1..86b6154 100644
              }
              0
          }
-@@ -1710,6 +1798,48 @@ fn night_cli(env: &CtlEnv, rest: &[String]) -> i32 {
+@@ -1710,6 +1808,48 @@ fn night_cli(env: &CtlEnv, rest: &[String]) -> i32 {
      }
  }
  
@@ -8992,7 +9663,7 @@ index 9f53ca1..86b6154 100644
  /// `buffdeck-msg bus ...`: shared agent bus (topics + blocking wait). No chat
  /// start, no prompt, no LLM call.
  fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
-@@ -1835,8 +1965,8 @@ fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
+@@ -1835,8 +1975,8 @@ fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                  .and_then(|s| s.parse().ok())
                  .unwrap_or(crate::bus::DEFAULT_WAIT_SECS)
                  .clamp(1, crate::bus::MAX_WAIT_SECS);
@@ -9003,7 +9674,7 @@ index 9f53ca1..86b6154 100644
              match ctl_request(
                  env,
                  "POST",
-@@ -1869,16 +1999,162 @@ fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
+@@ -1869,16 +2009,331 @@ fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                  }
              }
          }
@@ -9164,10 +9835,179 @@ index 9f53ca1..86b6154 100644
 +    }
 +}
 +
++/// `buffdeck-msg claim ...`: shared file claims with expiry so two agents do
++/// not edit the same file. `claim` / `claims` (list) / `unclaim` aliases.
++fn claims_cli(env: &CtlEnv, rest: &[String], cmd: &str) -> i32 {
++    let flag_val = |name: &str| -> Option<String> {
++        rest.iter()
++            .position(|w| w == name)
++            .and_then(|i| rest.get(i + 1))
++            .map(|s| s.trim().to_string())
++    };
++    let is_list = cmd == "claims"
++        || (cmd == "claim"
++            && rest
++                .first()
++                .map(|s| {
++                    matches!(
++                        s.trim().to_ascii_lowercase().as_str(),
++                        "list" | "ls" | "status"
++                    )
++                })
++                .unwrap_or(false));
++    if is_list {
++        return match ctl_request(env, "POST", "/ctl/claims", Some("{}"), 4000) {
++            Ok(resp) => {
++                let Ok(v) = serde_json::from_str::<Value>(&resp) else {
++                    eprintln!("buffdeck-msg: bad response from BuffDeck");
++                    return 1;
++                };
++                let list = v
++                    .get("claims")
++                    .and_then(|x| x.as_array())
++                    .cloned()
++                    .unwrap_or_default();
++                if list.is_empty() {
++                    println!("No active claims.");
++                    return 0;
++                }
++                let now = now_ms();
++                for c in &list {
++                    let path = c.get("path").and_then(|x| x.as_str()).unwrap_or("?");
++                    let owner = c.get("owner").and_then(|x| x.as_str()).unwrap_or("?");
++                    let note = c.get("note").and_then(|x| x.as_str()).unwrap_or("");
++                    let until = c.get("until_ms").and_then(|x| x.as_i64()).unwrap_or(0);
++                    let secs = ((until - now).max(0) + 999) / 1000;
++                    if note.is_empty() {
++                        println!("[{}s] {}  {}", secs, path, owner);
++                    } else {
++                        println!("[{}s] {}  {}  {}", secs, path, owner, note);
++                    }
++                }
++                0
++            }
++            Err(e) => {
++                eprintln!("buffdeck-msg: {}", e);
++                1
++            }
++        };
++    }
++    let is_release = cmd == "unclaim"
++        || (cmd == "claim"
++            && rest
++                .first()
++                .map(|s| {
++                    matches!(
++                        s.trim().to_ascii_lowercase().as_str(),
++                        "release" | "rm" | "unclaim" | "drop"
++                    )
++                })
++                .unwrap_or(false));
++    if is_release {
++        let path = if cmd == "unclaim" {
++            rest.first().map(|s| s.trim().to_string())
++        } else {
++            rest.get(1).map(|s| s.trim().to_string())
++        };
++        let Some(path) = path.filter(|s| !s.is_empty()) else {
++            eprintln!("buffdeck-msg: usage: buffdeck-msg claim release <path> [--owner NAME]");
++            return 1;
++        };
++        let mut body = json!({"path": path});
++        if let Some(o) = flag_val("--owner") {
++            body["owner"] = json!(o);
++        }
++        return match ctl_request(
++            env,
++            "POST",
++            "/ctl/claim-release",
++            Some(&body.to_string()),
++            4000,
++        ) {
++            Ok(resp) => {
++                let Ok(v) = serde_json::from_str::<Value>(&resp) else {
++                    eprintln!("buffdeck-msg: bad response from BuffDeck");
++                    return 1;
++                };
++                if v.get("released").and_then(|x| x.as_bool()) == Some(true) {
++                    println!("released {}", path);
++                } else {
++                    println!("claim on {} was not held by you", path);
++                }
++                0
++            }
++            Err(e) => {
++                eprintln!("buffdeck-msg: {}", e);
++                1
++            }
++        };
++    }
++    // New claim.
++    let Some(path) = rest
++        .first()
++        .map(|s| s.trim().to_string())
++        .filter(|s| !s.is_empty())
++    else {
++        eprintln!(
++            "buffdeck-msg: usage: buffdeck-msg claim <path> [--note text] [--ttl N] [--owner NAME]"
++        );
++        return 1;
++    };
++    // `--note` takes every following word until the next `--flag`.
++    let mut note = String::new();
++    if let Some(i) = rest.iter().position(|w| w == "--note") {
++        for w in &rest[i + 1..] {
++            if w.starts_with("--") {
++                break;
++            }
++            if !note.is_empty() {
++                note.push(' ');
++            }
++            note.push_str(w);
++        }
++    }
++    let mut body = json!({"path": path, "note": note});
++    if let Some(ttl) = flag_val("--ttl").and_then(|s| s.parse::<u64>().ok()) {
++        body["ttl_ms"] = json!(ttl.saturating_mul(1000));
++    }
++    if let Some(o) = flag_val("--owner") {
++        body["owner"] = json!(o);
++    }
++    match ctl_request(env, "POST", "/ctl/claim", Some(&body.to_string()), 4000) {
++        Ok(resp) => {
++            let Ok(v) = serde_json::from_str::<Value>(&resp) else {
++                eprintln!("buffdeck-msg: bad response from BuffDeck");
++                return 1;
++            };
++            if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
++                eprintln!(
++                    "buffdeck-msg: {}",
++                    v.get("error")
++                        .and_then(|e| e.as_str())
++                        .unwrap_or("claim error")
++                );
++                return 1;
++            }
++            let now = now_ms();
++            let claim = &v["claim"];
++            let path = claim.get("path").and_then(|x| x.as_str()).unwrap_or("?");
++            let owner = claim.get("owner").and_then(|x| x.as_str()).unwrap_or("?");
++            let until = claim.get("until_ms").and_then(|x| x.as_i64()).unwrap_or(0);
++            let secs = ((until - now).max(0) + 999) / 1000;
++            println!("claimed {} by {} until {}s", path, owner, secs);
++            0
++        }
++        Err(e) => {
++            eprintln!("buffdeck-msg: {}", e);
++            1
++        }
++    }
++}
++
  fn print_bus_event(e: &Value) {
      let seq = e.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
      let topic = e.get("topic").and_then(|x| x.as_str()).unwrap_or("?");
-@@ -1887,6 +2163,392 @@ fn print_bus_event(e: &Value) {
+@@ -1887,6 +2342,392 @@ fn print_bus_event(e: &Value) {
      println!("[{}] #{} {}: {}", seq, topic, from, text);
  }
  
@@ -9560,7 +10400,7 @@ index 9f53ca1..86b6154 100644
  /// `buffdeck-msg mail ...`: passive cross-account mail. It never starts a chat
  /// or types a prompt; the target reads it during its own turn.
  fn mail_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
-@@ -2073,6 +2735,23 @@ mod queue_arg_tests {
+@@ -2073,6 +2914,23 @@ mod queue_arg_tests {
          assert!(queue_request("assist", &args(&["   "])).is_err());
      }
  
@@ -10859,7 +11699,7 @@ index 5a6c226..4f72639 100644
  pub fn accent_for_slot(slot: usize) -> u32 {
      let p = pal();
 diff --git a/src/views_chat.rs b/src/views_chat.rs
-index e496799..c51eb20 100644
+index e496799..3495bec 100644
 --- a/src/views_chat.rs
 +++ b/src/views_chat.rs
 @@ -10,7 +10,7 @@ use crate::app::{AppView, Nav};
@@ -10899,6 +11739,15 @@ index e496799..c51eb20 100644
                  })
                  .on_click(cx.listener(move |this, _, window, cx| {
                      this.active_tab = Some(t);
+@@ -369,7 +375,7 @@ impl AppView {
+                         } else {
+                             FontWeight::NORMAL
+                         })
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .text_color(hx(if t_sel { p.text } else { p.text_soft }))
+                         .child(format!("{} · {}", t_name, one_line(&t_title, 18))),
+                 );
 @@ -386,10 +392,14 @@ impl AppView {
              .gap_2()
              .w_full()
@@ -11033,7 +11882,7 @@ index e496799..c51eb20 100644
                                              .text_color(hx(p.faint))
                                              .child(format!("#{}", idx + 1)),
                                      ),
-@@ -701,11 +723,15 @@ impl AppView {
+@@ -701,16 +723,20 @@ impl AppView {
                                      .flex_col()
                                      .gap_1()
                                      .w_full()
@@ -11053,6 +11902,12 @@ index e496799..c51eb20 100644
                                      .child(section_label("THINKING", p.violet))
                                      .child(
                                          div()
+                                             .font_family(FONT_MONO)
+-                                            .text_size(px(9.5))
++                                            .text_size(px(10.))
+                                             .line_height(px(14.))
+                                             .text_color(hx(p.muted))
+                                             .whitespace_normal()
 @@ -751,10 +777,14 @@ impl AppView {
                      .gap_2()
                      .w_full()
@@ -11071,6 +11926,15 @@ index e496799..c51eb20 100644
                      .child(dot(p.lime, true))
                      .child(
                          div()
+@@ -771,7 +801,7 @@ impl AppView {
+                     line = line.child(
+                         div()
+                             .font_family(FONT_MONO)
+-                            .text_size(px(9.5))
++                            .text_size(px(10.))
+                             .text_color(hx(p.text_soft))
+                             .child(format!("last tool: {}", t)),
+                     );
 @@ -799,11 +829,15 @@ impl AppView {
                  .flex_col()
                  .gap_1()
@@ -11091,6 +11955,24 @@ index e496799..c51eb20 100644
                  .child(
                      div()
                          .flex()
+@@ -814,7 +848,7 @@ impl AppView {
+                             div()
+                                 .font_family(FONT_MONO)
+                                 .font_weight(FontWeight::SEMIBOLD)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .text_color(hx(p.amber))
+                                 .child(format!(
+                                     "QUEUED HERE · {}{}",
+@@ -836,7 +870,7 @@ impl AppView {
+                 qcol = qcol.child(
+                     div()
+                         .font_family(FONT_MONO)
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .text_color(hx(p.text_soft))
+                         .truncate()
+                         .child(format!("{}. {}", i + 1, one_line(text, 110))),
 @@ -861,10 +895,14 @@ impl AppView {
              .gap_2()
              .w_full()
@@ -11137,10 +12019,10 @@ index e496799..c51eb20 100644
              .child(
                  div()
 diff --git a/src/views_common.rs b/src/views_common.rs
-index 6a410d6..bfa3f1d 100644
+index 6a410d6..1da9dc0 100644
 --- a/src/views_common.rs
 +++ b/src/views_common.rs
-@@ -2,7 +2,7 @@ use gpui_kit::prelude::FluentBuilder as _;
+@@ -2,9 +2,18 @@ use gpui_kit::prelude::FluentBuilder as _;
  use gpui_kit::*;
  
  use crate::app::AppView;
@@ -11148,15 +12030,27 @@ index 6a410d6..bfa3f1d 100644
 +use crate::theme::{hsa, hx, hxa, pal};
  use crate::widgets::*;
  
++/// Shared layout scale for every screen. Keep these values in one place so
++/// page padding, section gaps, cards, tiles and control heights match.
++pub const PAGE_PAD_X: f32 = 18.0;
++pub const PAGE_PAD_Y: f32 = 14.0;
++pub const SECTION_GAP: f32 = 12.0;
++pub const CARD_PAD: f32 = 16.0;
++pub const CARD_RADIUS: f32 = 16.0;
++pub const TILE_RADIUS: f32 = 12.0;
++
  pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyElement>) -> Div {
-@@ -13,13 +13,22 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
+     let p = pal();
+     let sc = crate::scale::current();
+@@ -13,13 +22,24 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
          .items_center()
          .gap_3()
          .w_full()
 -        .pb(px(14.))
++        .min_h(px(64.))
 +        .px(px(16.))
 +        .py(px(12.))
-+        .rounded(px(16.))
++        .rounded(px(CARD_RADIUS))
 +        .bg(linear_gradient(
 +            125.,
 +            linear_color_stop(hsa(accent, 0.18), 0.),
@@ -11169,31 +12063,42 @@ index 6a410d6..bfa3f1d 100644
                  .w(px(4.))
 -                .h(px(crate::scale::scale(36., sc)))
 +                .h(px(crate::scale::scale(38., sc)))
++                .flex_none()
                  .rounded(px(999.))
 -                .bg(hx(accent)),
 +                .bg(accent_gradient(accent)),
          )
          .child(
              div()
-@@ -32,7 +41,7 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
+@@ -32,20 +52,24 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
                      div()
                          .font_family(FONT_MONO)
                          .font_weight(FontWeight::BOLD)
 -                        .text_size(px(crate::scale::font(21., sc)))
 +                        .text_size(px(crate::scale::font(22., sc)))
                          .text_color(hx(p.text))
++                        .whitespace_nowrap()
++                        .truncate()
                          .child(title.to_string()),
                  )
-@@ -40,7 +49,7 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
+                 .child(
                      div()
                          .font_family(FONT_MONO)
                          .text_size(px(crate::scale::font(10., sc)))
 -                        .text_color(hx(p.muted))
 +                        .text_color(hx(p.text_soft))
++                        .whitespace_nowrap()
++                        .truncate()
                          .child(subtitle.to_string()),
                  ),
          );
-@@ -55,31 +64,53 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
+     if let Some(r) = right {
+-        row = row.child(r);
++        row = row.child(div().flex().items_center().gap_2().flex_none().child(r));
+     }
+     row
+ }
+@@ -55,31 +79,56 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
      div()
          .flex()
          .flex_col()
@@ -11202,7 +12107,7 @@ index 6a410d6..bfa3f1d 100644
 -        .rounded(px(14.))
 -        .bg(hx(p.panel))
 +        .w_full()
-+        .rounded(px(16.))
++        .rounded(px(CARD_RADIUS))
 +        .bg(linear_gradient(
 +            165.,
 +            linear_color_stop(hsa(p.card, 1.0), 0.),
@@ -11213,7 +12118,7 @@ index 6a410d6..bfa3f1d 100644
 -        .min_w_0()
 +        .border_color(hxa(accent, 0.24))
 +        .overflow_hidden()
-+        .child(div().w_full().h(px(2.)).bg(linear_gradient(
++        .child(div().w_full().h(px(2.)).flex_none().bg(linear_gradient(
 +            90.,
 +            linear_color_stop(hsa(accent, 0.95), 0.),
 +            linear_color_stop(hsa(accent, 0.0), 0.7),
@@ -11236,17 +12141,19 @@ index 6a410d6..bfa3f1d 100644
 -                }),
 +                .flex_col()
 +                .gap_3()
-+                .p(px(16.))
++                .p(px(CARD_PAD))
 +                .min_w_0()
 +                .child(
 +                    div()
 +                        .flex()
 +                        .items_center()
 +                        .gap_2()
++                        .h(px(16.))
 +                        .child(
 +                            div()
 +                                .w(px(3.))
 +                                .h(px(13.))
++                                .flex_none()
 +                                .rounded(px(999.))
 +                                .bg(accent_gradient(accent)),
 +                        )
@@ -11255,8 +12162,9 @@ index 6a410d6..bfa3f1d 100644
 +                            el.child(
 +                                div()
 +                                    .font_family(FONT_MONO)
-+                                    .text_size(px(9.5))
++                                    .text_size(px(10.))
 +                                    .text_color(hx(p.muted))
++                                    .truncate()
 +                                    .child(subtitle.to_string()),
 +                            )
 +                        }),
@@ -11267,29 +12175,16 @@ index 6a410d6..bfa3f1d 100644
  }
  
  impl AppView {
-@@ -102,9 +133,9 @@ impl AppView {
-         div()
-             .id(format!("input-{}", id))
+@@ -104,7 +153,7 @@ impl AppView {
              .track_focus(&focus)
--            .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
--            .px(px(crate::scale::scale(10., sc)))
+             .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
+             .px(px(crate::scale::scale(10., sc)))
 -            .rounded(px(8.))
-+            .h(px(crate::scale::hit_height(crate::scale::scale(32., sc))))
-+            .px(px(crate::scale::scale(11., sc)))
-+            .rounded(px(10.))
++            .rounded(px(9.))
              .flex()
              .items_center()
              .bg(if focused {
-@@ -114,7 +145,7 @@ impl AppView {
-             })
-             .border_1()
-             .border_color(if focused {
--                hxa(p.cyan, 0.85)
-+                hxa(p.cyan, 0.90)
-             } else {
-                 hx(p.border)
-             })
-@@ -149,7 +180,7 @@ impl AppView {
+@@ -149,7 +198,7 @@ impl AppView {
                                  .h(px(14.))
                                  .ml(px(1.))
                                  .flex_none()
@@ -12293,18 +13188,36 @@ index 53270f7..1b3448b 100644
                  self.start_session(slot, None, window, cx);
              }
 diff --git a/src/views_fleet.rs b/src/views_fleet.rs
-index b44df00..39044c2 100644
+index b44df00..55ecf83 100644
 --- a/src/views_fleet.rs
 +++ b/src/views_fleet.rs
-@@ -7,7 +7,7 @@ use crate::config;
+@@ -2,14 +2,14 @@ use gpui_kit::assets::IconName;
+ use gpui_kit::prelude::FluentBuilder as _;
+ use gpui_kit::*;
+ 
+-use crate::app::{AppView, Nav, OUTER_PAD};
++use crate::app::{AppView, Nav};
+ use crate::config;
  use crate::fleet::MachineSnapshot;
  use crate::peers;
  use crate::stats;
 -use crate::theme::{accent_for_slot, hx, hxa, pal};
 +use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
  use crate::util::*;
- use crate::views_common::page_header;
+-use crate::views_common::page_header;
++use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, SECTION_GAP, page_header};
  use crate::widgets::*;
+ 
+ fn age_short(ms: i64) -> String {
+@@ -33,7 +33,7 @@ fn more_messages(n: usize, word: &str, cx: &mut Context<AppView>) -> Stateful<Di
+         .rounded(px(5.))
+         .cursor_pointer()
+         .font_family(FONT_MONO)
+-        .text_size(px(9.5))
++        .text_size(px(10.))
+         .text_color(hx(p.cyan))
+         .hover(|s| s.bg(hxa(p.cyan, 0.1)))
+         .child(format!("+{} more {} · open MESSAGES →", n, word))
 @@ -56,7 +56,7 @@ fn row_action(id: String, label: &'static str, color: u32) -> Stateful<Div> {
          .cursor_pointer()
          .font_family(FONT_MONO)
@@ -12314,7 +13227,28 @@ index b44df00..39044c2 100644
          .whitespace_nowrap()
          .border_1()
          .bg(hxa(color, 0.09))
-@@ -282,18 +282,46 @@ impl AppView {
+@@ -255,8 +255,9 @@ impl AppView {
+             .w_full()
+             .flex()
+             .flex_col()
+-            .px(px(OUTER_PAD + 4.))
+-            .pt(px(14.))
++            .px(px(PAGE_PAD_X))
++            .pt(px(PAGE_PAD_Y))
++            .pb(px(PAGE_PAD_Y))
+             .child(page_header(
+                 "FLEET",
+                 "every PC, account and the Freebuff desktop app in one place: live status, last prompt, context",
+@@ -264,7 +265,7 @@ impl AppView {
+                 Some(header_right.into_any_element()),
+             ))
+             .child(kpis)
+-            .child(div().h(px(12.)).flex_none())
++            .child(div().h(px(SECTION_GAP)).flex_none())
+             .child(scroll)
+             .into_any_element()
+     }
+@@ -282,18 +283,46 @@ impl AppView {
      fn fleet_prompt_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
          let p = pal();
          let targets = self.message_targets();
@@ -12366,7 +13300,16 @@ index b44df00..39044c2 100644
              .child(
                  div()
                      .flex()
-@@ -319,10 +347,32 @@ impl AppView {
+@@ -308,7 +337,7 @@ impl AppView {
+             .child(
+                 div()
+                     .font_family(FONT_MONO)
+-                    .text_size(px(9.5))
++                    .text_size(px(10.))
+                     .text_color(hx(p.muted))
+                     .whitespace_normal()
+                     .child("Pick a chat on this PC or on an online paired PC, type a prompt, and press Enter or SEND. The answer shows in MESSAGES and DECK → AGENT MESSAGE."),
+@@ -319,10 +348,32 @@ impl AppView {
                      .font_family(FONT_MONO)
                      .text_size(px(10.))
                      .text_color(hx(p.amber))
@@ -12384,7 +13327,7 @@ index b44df00..39044c2 100644
 +                .gap_2()
 +                .w_full()
 +                .font_family(FONT_MONO)
-+                .text_size(px(9.5))
++                .text_size(px(10.))
 +                .text_color(hx(p.text_soft));
 +            line = line.child(format!("SENDING TO: {}", label));
 +            if fell_back {
@@ -12400,7 +13343,7 @@ index b44df00..39044c2 100644
          let mut chips = div().flex().flex_wrap().gap_1().w_full();
          for t in &targets {
              let is_sel = selected.as_deref() == Some(t.target.as_str());
-@@ -344,7 +394,12 @@ impl AppView {
+@@ -344,7 +395,12 @@ impl AppView {
                      .cursor_pointer()
                      .border_1()
                      .when(is_sel, |el| {
@@ -12414,7 +13357,16 @@ index b44df00..39044c2 100644
                      })
                      .when(!is_sel, |el| {
                          el.bg(hx(p.bg_deep))
-@@ -373,12 +428,68 @@ impl AppView {
+@@ -353,7 +409,7 @@ impl AppView {
+                     })
+                     .font_family(FONT_MONO)
+                     .font_weight(FontWeight::SEMIBOLD)
+-                    .text_size(px(9.5))
++                    .text_size(px(10.))
+                     .text_color(hx(if is_sel { accent } else { p.muted }))
+                     .child(dot(
+                         if t.working {
+@@ -373,12 +429,68 @@ impl AppView {
              );
          }
          card = card.child(chips);
@@ -12462,7 +13414,7 @@ index b44df00..39044c2 100644
 +                    .child(
 +                        div()
 +                            .font_family(FONT_MONO)
-+                            .text_size(px(9.5))
++                            .text_size(px(10.))
 +                            .text_color(hx(p.muted))
 +                            .whitespace_normal()
 +                            .child(format!("to {} · \"{}\"", w.label, w.preview)),
@@ -12486,7 +13438,7 @@ index b44df00..39044c2 100644
                  .items_center()
                  .gap_2()
                  .w_full()
-@@ -424,11 +535,26 @@ impl AppView {
+@@ -424,17 +536,32 @@ impl AppView {
              .gap_2()
              .w_full()
              .flex_none()
@@ -12517,7 +13469,23 @@ index b44df00..39044c2 100644
              .child(section_label("PAIR A PC · PROMPTS BOTH WAYS", accent));
          if !unpaired.is_empty() {
              card = card.child(
-@@ -488,14 +614,44 @@ impl AppView {
+                 div()
+                     .font_family(FONT_MONO)
+-                    .text_size(px(9.5))
++                    .text_size(px(10.))
+                     .text_color(hx(p.text_soft))
+                     .whitespace_normal()
+                     .child(format!(
+@@ -471,7 +598,7 @@ impl AppView {
+                             .flex_1()
+                             .min_w(px(140.))
+                             .font_family(FONT_MONO)
+-                            .text_size(px(9.5))
++                            .text_size(px(10.))
+                             .text_color(hx(p.muted))
+                             .whitespace_normal()
+                             .child(format!(
+@@ -488,14 +615,44 @@ impl AppView {
          } else {
              card = card.child(
                  div().flex().w_full().child(
@@ -12567,7 +13535,7 @@ index b44df00..39044c2 100644
          card = card.child(
              div()
                  .flex()
-@@ -517,6 +673,23 @@ impl AppView {
+@@ -517,6 +674,23 @@ impl AppView {
                  )))
                  .child(join),
          );
@@ -12582,7 +13550,7 @@ index b44df00..39044c2 100644
 +            card = card.child(
 +                div()
 +                    .font_family(FONT_MONO)
-+                    .text_size(px(9.5))
++                    .text_size(px(10.))
 +                    .text_color(hx(p.amber))
 +                    .whitespace_normal()
 +                    .child(hint),
@@ -12591,7 +13559,7 @@ index b44df00..39044c2 100644
          card.into_any_element()
      }
  
-@@ -533,16 +706,24 @@ impl AppView {
+@@ -533,16 +707,24 @@ impl AppView {
          };
          let mut row = div()
              .flex()
@@ -12621,7 +13589,7 @@ index b44df00..39044c2 100644
          if failed {
              let err = self.fleet_error.clone().unwrap_or_default();
              row = row
-@@ -644,7 +825,68 @@ impl AppView {
+@@ -644,7 +826,68 @@ impl AppView {
                      ),
                  );
          }
@@ -12668,7 +13636,7 @@ index b44df00..39044c2 100644
 +                    .w_full()
 +                    .px(px(2.))
 +                    .font_family(FONT_MONO)
-+                    .text_size(px(9.5))
++                    .text_size(px(10.))
 +                    .text_color(hx(p.muted))
 +                    .child(auto_txt)
 +                    .child(ports)
@@ -12691,7 +13659,16 @@ index b44df00..39044c2 100644
      }
  
      /// Approval strip for remote actions (item 27): each row waits for APPROVE
-@@ -825,13 +1067,14 @@ impl AppView {
+@@ -725,7 +968,7 @@ impl AppView {
+             card = card.child(
+                 div()
+                     .font_family(FONT_MONO)
+-                    .text_size(px(9.5))
++                    .text_size(px(10.))
+                     .text_color(hx(p.muted))
+                     .whitespace_normal()
+                     .child("Paired PCs with trust CONTROL can ask this PC to start, restart, or stop an account. With approval on, nothing runs before APPROVE."),
+@@ -825,13 +1068,14 @@ impl AppView {
              let current = peer.trust;
              let mut row = div()
                  .flex()
@@ -12707,7 +13684,7 @@ index b44df00..39044c2 100644
                          .font_family(FONT_MONO)
                          .font_weight(FontWeight::SEMIBOLD)
                          .text_size(px(10.5))
-@@ -1032,7 +1275,7 @@ impl AppView {
+@@ -1032,7 +1276,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -12716,7 +13693,16 @@ index b44df00..39044c2 100644
                              .text_color(hx(p.faint))
                              .child(format!("#{}", r.id)),
                      )
-@@ -1073,6 +1316,7 @@ impl AppView {
+@@ -1053,7 +1297,7 @@ impl AppView {
+                         .w_full()
+                         .min_w_0()
+                         .font_family(FONT_MONO)
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .text_color(hx(p.muted))
+                         .truncate()
+                         .child(format!("was: \"{}\"", one_line(&r.preview, 88))),
+@@ -1073,6 +1317,7 @@ impl AppView {
  
          let header = div()
              .flex()
@@ -12724,7 +13710,16 @@ index b44df00..39044c2 100644
              .items_center()
              .gap_2()
              .w_full()
-@@ -1116,7 +1360,7 @@ impl AppView {
+@@ -1084,7 +1329,7 @@ impl AppView {
+                     .flex_1()
+                     .min_w_0()
+                     .font_family(FONT_MONO)
+-                    .text_size(px(9.5))
++                    .text_size(px(10.))
+                     .text_color(hx(p.muted))
+                     .truncate()
+                     .child("waiting for a reply, dropped messages, and recent replies saved to messages.json"),
+@@ -1116,7 +1361,7 @@ impl AppView {
                      .font_family(FONT_MONO)
                      .text_size(px(10.5))
                      .text_color(hx(p.muted))
@@ -12733,7 +13728,7 @@ index b44df00..39044c2 100644
              );
          }
  
-@@ -1169,16 +1413,32 @@ impl AppView {
+@@ -1169,16 +1414,32 @@ impl AppView {
              .gap_2()
              .w_full()
              .flex_none()
@@ -12772,7 +13767,34 @@ index b44df00..39044c2 100644
              })
              .child(header)
              .child(body)
-@@ -1387,7 +1647,7 @@ impl AppView {
+@@ -1251,7 +1512,7 @@ impl AppView {
+             .child(
+                 div()
+                     .font_family(FONT_MONO)
+-                    .text_size(px(9.5))
++                    .text_size(px(10.))
+                     .text_color(hx(p.faint))
+                     .child("retrying every 2s"),
+             )
+@@ -1349,7 +1610,7 @@ impl AppView {
+                                 el.child(
+                                     div()
+                                         .font_family(FONT_MONO)
+-                                        .text_size(px(9.5))
++                                        .text_size(px(10.))
+                                         .text_color(hx(p.muted))
+                                         .truncate()
+                                         .child(d.email.clone()),
+@@ -1376,7 +1637,7 @@ impl AppView {
+                                     el.child(
+                                         div()
+                                             .font_family(FONT_MONO)
+-                                            .text_size(px(9.5))
++                                            .text_size(px(10.))
+                                             .text_color(hx(p.muted))
+                                             .truncate()
+                                             .child(format!("· {}", meta.join(" · "))),
+@@ -1387,7 +1648,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -12781,7 +13803,7 @@ index b44df00..39044c2 100644
                              .text_color(hx(p.faint))
                              .child(format!(
                                  "{} project{} · {} chat{} · {} today · updated {}",
-@@ -1426,6 +1686,7 @@ impl AppView {
+@@ -1426,6 +1687,7 @@ impl AppView {
  
          let mut header = div()
              .flex()
@@ -12789,7 +13811,16 @@ index b44df00..39044c2 100644
              .items_center()
              .gap_3()
              .w_full()
-@@ -1528,7 +1789,7 @@ impl AppView {
+@@ -1486,7 +1748,7 @@ impl AppView {
+                             .items_center()
+                             .gap_2()
+                             .font_family(FONT_MONO)
+-                            .text_size(px(9.5))
++                            .text_size(px(10.))
+                             .text_color(hx(p.muted))
+                             .child(if let Some(a) = addr {
+                                 format!("{} · host {}", a, snap.hostname)
+@@ -1528,7 +1790,7 @@ impl AppView {
                      .items_center()
                      .gap_1()
                      .font_family(FONT_MONO)
@@ -12798,7 +13829,7 @@ index b44df00..39044c2 100644
                      .text_color(hx(p.faint))
                      .child(format!(
                          "polled {}s ago",
-@@ -1593,15 +1854,22 @@ impl AppView {
+@@ -1593,15 +1855,22 @@ impl AppView {
                          .flex_col()
                          .gap_2()
                          .flex_1()
@@ -12827,7 +13858,7 @@ index b44df00..39044c2 100644
                          })
                          .when(!ok || stale, |el| el.opacity(0.82));
  
-@@ -1637,7 +1905,7 @@ impl AppView {
+@@ -1637,7 +1906,7 @@ impl AppView {
                                              .child(
                                                  div()
                                                      .font_family(FONT_MONO)
@@ -12836,7 +13867,16 @@ index b44df00..39044c2 100644
                                                      .text_color(hx(p.faint))
                                                      .child(format!("A{}", slot + 1)),
                                              ),
-@@ -1657,7 +1925,13 @@ impl AppView {
+@@ -1645,7 +1914,7 @@ impl AppView {
+                                     .child(
+                                         div()
+                                             .font_family(FONT_MONO)
+-                                            .text_size(px(9.5))
++                                            .text_size(px(10.))
+                                             .text_color(hx(p.muted))
+                                             .truncate()
+                                             .child(acc.email.clone().unwrap_or_else(|| {
+@@ -1657,7 +1926,13 @@ impl AppView {
                                              })),
                                      ),
                              )
@@ -12851,7 +13891,7 @@ index b44df00..39044c2 100644
                      );
  
                      // project + model
-@@ -1737,7 +2011,7 @@ impl AppView {
+@@ -1737,7 +2012,7 @@ impl AppView {
                                      .child(
                                          div()
                                              .font_family(FONT_MONO)
@@ -12860,7 +13900,16 @@ index b44df00..39044c2 100644
                                              .text_color(hx(p.faint))
                                              .child(prompt_time.map(fmt_ago).unwrap_or_default()),
                                      ),
-@@ -1804,7 +2078,7 @@ impl AppView {
+@@ -1792,7 +2067,7 @@ impl AppView {
+                                             .flex_1()
+                                             .min_w_0()
+                                             .font_family(FONT_MONO)
+-                                            .text_size(px(9.5))
++                                            .text_size(px(10.))
+                                             .text_color(hx(p.text_soft))
+                                             .truncate()
+                                             .child(if a.is_sub {
+@@ -1804,7 +2079,7 @@ impl AppView {
                                      .child(
                                          div()
                                              .font_family(FONT_MONO)
@@ -12869,7 +13918,7 @@ index b44df00..39044c2 100644
                                              .text_color(hx(ag_color))
                                              .child(format!(
                                                  "{} · {} steps",
-@@ -1930,21 +2204,94 @@ impl AppView {
+@@ -1930,21 +2205,94 @@ impl AppView {
              .gap_3()
              .w_full()
              .flex_none()
@@ -12939,7 +13988,7 @@ index b44df00..39044c2 100644
 +                        .child(
 +                            div()
 +                                .font_family(FONT_MONO)
-+                                .text_size(px(9.5))
++                                .text_size(px(10.))
 +                                .text_color(hx(p.text_soft))
 +                                .whitespace_normal()
 +                                .child("Everything is resting. Start any account below and Buffy routes each task to the least busy one."),
@@ -12957,7 +14006,7 @@ index b44df00..39044c2 100644
 +                            .gap_2()
 +                            .w_full()
 +                            .font_family(FONT_MONO)
-+                            .text_size(px(9.5))
++                            .text_size(px(10.))
 +                            .text_color(hx(p.amber))
 +                            .child(format!("{} unread mail for local accounts", total))
 +                            .child(
@@ -12971,7 +14020,7 @@ index b44df00..39044c2 100644
              .when_some(snap.desktop.as_ref(), |el, d| {
                  el.child(Self::desktop_strip(d, ok && !stale))
              })
-@@ -1955,7 +2302,7 @@ impl AppView {
+@@ -1955,7 +2303,7 @@ impl AppView {
                      .gap_3()
                      .w_full()
                      .font_family(FONT_MONO)
@@ -12981,18 +14030,28 @@ index b44df00..39044c2 100644
                      .child(format!("TODAY {} tokens", fmt_k(snap.total_today_tokens)))
                      .child(format!("· {} tool calls", snap.total_today_tools))
 diff --git a/src/views_history.rs b/src/views_history.rs
-index f43b979..d6291c8 100644
+index f43b979..74e6789 100644
 --- a/src/views_history.rs
 +++ b/src/views_history.rs
-@@ -8,7 +8,7 @@ use crate::config::account_tabs;
+@@ -2,15 +2,15 @@ use gpui_kit::assets::IconName;
+ use gpui_kit::prelude::FluentBuilder as _;
+ use gpui_kit::*;
+ 
+-use crate::app::{AppView, OUTER_PAD};
++use crate::app::AppView;
+ use crate::charts::{hbar_rows, sparkline};
+ use crate::config::account_tabs;
  use crate::history::ChatSummary;
  use crate::history_meta;
  use crate::stats::shorten_path;
 -use crate::theme::{accent_for_slot, hx, hxa, pal};
 +use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
  use crate::util::*;
- use crate::views_common::page_header;
+-use crate::views_common::page_header;
++use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, page_header};
  use crate::widgets::*;
+ 
+ impl AppView {
 @@ -73,8 +73,16 @@ impl AppView {
          self.history_ui.account = None;
          self.history_ui.range = "all".into();
@@ -13039,7 +14098,43 @@ index f43b979..d6291c8 100644
              .flex_none()
              .h_full()
              .flex()
-@@ -218,23 +231,45 @@ impl AppView {
+@@ -170,15 +183,21 @@ impl AppView {
+                 .gap_2()
+                 .w_full()
+                 .flex_none()
+-                .child(div().flex_1().min_w_0().child(self.input_box(
+-                    "search",
+-                    "Search prompts, answers, titles, folders, tools…",
+-                    window,
+-                    cx,
+-                )))
++                .child(
++                    div().flex_1().min_w_0().w_full().overflow_hidden().child(
++                        self.input_box(
++                            "search",
++                            "Search prompts, answers, titles, folders, tools…",
++                            window,
++                            cx,
++                        )
++                        .w_full(),
++                    ),
++                )
+                 .child(
+                     div()
+                         .id("history-tools-only")
++                        .flex_none()
+                         .h(px(30.))
+                         .px(px(9.))
+                         .rounded(px(8.))
+@@ -211,30 +230,53 @@ impl AppView {
+                             div()
+                                 .font_family(FONT_MONO)
+                                 .font_weight(FontWeight::SEMIBOLD)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .child("TOOLS"),
+                         ),
+                 ),
          );
  
          // FIND CURRENT CHAT: select the open chat and move open chats to the top.
@@ -13050,6 +14145,7 @@ index f43b979..d6291c8 100644
 -        );
 +        let mut find_row = div()
 +            .flex()
++            .flex_wrap()
 +            .items_center()
 +            .gap_2()
 +            .w_full()
@@ -13094,7 +14190,7 @@ index f43b979..d6291c8 100644
  
          // Account / kind chips (CLI accounts and the desktop app) and date range.
          let chip_btn = |id: String, label: String, active: bool, color: u32| -> Stateful<Div> {
-@@ -262,7 +297,7 @@ impl AppView {
+@@ -262,7 +304,7 @@ impl AppView {
                      div()
                          .font_family(FONT_MONO)
                          .font_weight(FontWeight::SEMIBOLD)
@@ -13103,7 +14199,7 @@ index f43b979..d6291c8 100644
                          .whitespace_nowrap()
                          .child(label),
                  )
-@@ -471,17 +506,23 @@ impl AppView {
+@@ -471,17 +513,23 @@ impl AppView {
                  .flex_none()
                  .flex()
                  .gap_2()
@@ -13135,7 +14231,7 @@ index f43b979..d6291c8 100644
                  } else {
                      hx(p.border)
                  })
-@@ -495,10 +536,17 @@ impl AppView {
+@@ -495,10 +543,17 @@ impl AppView {
                  }))
                  .child(
                      div()
@@ -13155,7 +14251,25 @@ index f43b979..d6291c8 100644
                  )
                  .child(
                      div()
-@@ -573,7 +621,7 @@ impl AppView {
+@@ -543,7 +598,7 @@ impl AppView {
+                             el.child(
+                                 div()
+                                     .font_family(FONT_MONO)
+-                                    .text_size(px(9.5))
++                                    .text_size(px(10.))
+                                     .text_color(hx(p.cyan))
+                                     .truncate()
+                                     .child(format!("answer: {}", answer_hit)),
+@@ -560,7 +615,7 @@ impl AppView {
+                             el.child(
+                                 div()
+                                     .font_family(FONT_MONO)
+-                                    .text_size(px(9.5))
++                                    .text_size(px(10.))
+                                     .text_color(hx(p.amber))
+                                     .truncate()
+                                     .child(line),
+@@ -573,7 +628,7 @@ impl AppView {
                                  .gap_2()
                                  .w_full()
                                  .font_family(FONT_MONO)
@@ -13164,7 +14278,7 @@ index f43b979..d6291c8 100644
                                  .text_color(hx(p.muted))
                                  .child(dot(accent, false))
                                  .child(format!("{} · {}", profile_name, project))
-@@ -614,14 +662,18 @@ impl AppView {
+@@ -614,14 +669,67 @@ impl AppView {
                      .flex_1()
                      .min_w_0()
                      .h_full()
@@ -13180,14 +14294,144 @@ index f43b979..d6291c8 100644
 -                    .border_color(hx(p.border))
 +                    .border_color(hxa(p.amber, 0.22))
                      .flex()
++                    .flex_col()
                      .items_center()
                      .justify_center()
 -                    .child(empty_state(title, sub, p.muted))
-+                    .child(empty_state(title, sub, p.amber))
++                    .p(px(24.))
++                    .child(
++                        div()
++                            .flex()
++                            .flex_col()
++                            .items_center()
++                            .gap_3()
++                            .w_full()
++                            .max_w(px(360.))
++                            .min_w_0()
++                            .child(
++                                div()
++                                    .flex()
++                                    .items_center()
++                                    .justify_center()
++                                    .flex_none()
++                                    .size(px(40.))
++                                    .rounded(px(999.))
++                                    .border_1()
++                                    .border_color(hxa(p.amber, 0.55))
++                                    .bg(hxa(p.amber, 0.10))
++                                    .child(
++                                        div()
++                                            .w(px(4.))
++                                            .h(px(16.))
++                                            .rounded(px(999.))
++                                            .bg(accent_gradient(p.amber)),
++                                    ),
++                            )
++                            .child(
++                                div()
++                                    .font_family(FONT_MONO)
++                                    .font_weight(FontWeight::BOLD)
++                                    .text_size(px(13.))
++                                    .text_color(hx(p.amber))
++                                    .text_center()
++                                    .child(title.to_string()),
++                            )
++                            .child(
++                                div()
++                                    .w_full()
++                                    .min_w_0()
++                                    .text_size(px(12.))
++                                    .text_color(hx(p.text_soft))
++                                    .text_center()
++                                    .whitespace_normal()
++                                    .child(sub.to_string()),
++                            ),
++                    )
                      .into_any_element()
              }
          };
-@@ -1060,7 +1112,7 @@ impl AppView {
+@@ -632,8 +740,8 @@ impl AppView {
+             .w_full()
+             .flex()
+             .flex_col()
+-            .px(px(OUTER_PAD + 4.))
+-            .pt(px(14.))
++            .px(px(PAGE_PAD_X))
++            .pt(px(PAGE_PAD_Y))
+             .child(page_header(
+                 "HISTORY",
+                 "every chat from every account and the Freebuff desktop app · search prompts and answers · pins, notes, export",
+@@ -653,13 +761,47 @@ impl AppView {
+             .child(
+                 div()
+                     .flex()
+-                    .gap_3()
+                     .flex_1()
+                     .min_h_0()
+                     .w_full()
+-                    .pb(px(OUTER_PAD))
+-                    .child(left)
+-                    .child(detail),
++                    .pb(px(PAGE_PAD_Y))
++                    .child(if self.chats.is_empty() && !self.scanning {
++                        // One calm empty state instead of an empty list next to
++                        // an empty detail pane.
++                        div()
++                            .flex()
++                            .flex_1()
++                            .min_h_0()
++                            .w_full()
++                            .h_full()
++                            .rounded(px(16.))
++                            .bg(linear_gradient(
++                                160.,
++                                linear_color_stop(hsa(p.panel, 1.0), 0.),
++                                linear_color_stop(hsa(p.card, 1.0), 1.),
++                            ))
++                            .border_1()
++                            .border_color(hxa(p.amber, 0.22))
++                            .flex()
++                            .items_center()
++                            .justify_center()
++                            .child(empty_state(
++                                "NO CHATS YET",
++                                "Start a chat in a terminal tab, or open Freebuff Desktop. Your conversations show up here.",
++                                p.amber,
++                            ))
++                            .into_any_element()
++                    } else {
++                        div()
++                            .flex()
++                            .gap_3()
++                            .flex_1()
++                            .min_h_0()
++                            .w_full()
++                            .child(left)
++                            .child(detail)
++                            .into_any_element()
++                    }),
+             )
+             .into_any_element()
+     }
+@@ -824,7 +966,7 @@ impl AppView {
+                         .child(
+                             div()
+                                 .font_family(FONT_MONO)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .text_color(hx(p.faint))
+                                 .child(format!(
+                                     "id {} · {}",
+@@ -946,7 +1088,7 @@ impl AppView {
+                             .child(
+                                 div()
+                                     .font_family(FONT_MONO)
+-                                    .text_size(px(9.5))
++                                    .text_size(px(10.))
+                                     .text_color(hx(p.cyan))
+                                     .child(format!(
+                                         "{} → {} · peak {}",
+@@ -1060,7 +1202,7 @@ impl AppView {
                                              el.child(
                                                  div()
                                                      .font_family(FONT_MONO)
@@ -13196,7 +14440,43 @@ index f43b979..d6291c8 100644
                                                      .text_color(hx(p.faint))
                                                      .child(when),
                                              )
-@@ -1282,7 +1334,7 @@ impl AppView {
+@@ -1151,7 +1293,7 @@ impl AppView {
+                                     el.child(
+                                         div()
+                                             .font_family(FONT_MONO)
+-                                            .text_size(px(9.5))
++                                            .text_size(px(10.))
+                                             .text_color(hx(p.muted))
+                                             .truncate()
+                                             .child(one_line(
+@@ -1168,7 +1310,7 @@ impl AppView {
+                         .child(
+                             div()
+                                 .font_family(FONT_MONO)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .text_color(hx(p.text_soft))
+                                 .child(format!(
+                                     "{} steps · {} tools · {} · {}",
+@@ -1261,7 +1403,7 @@ impl AppView {
+                             div()
+                                 .w(px(26.))
+                                 .font_family(FONT_MONO)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .text_color(hx(p.faint))
+                                 .child(format!("#{}", i + 1)),
+                         )
+@@ -1269,7 +1411,7 @@ impl AppView {
+                             div()
+                                 .font_family(FONT_MONO)
+                                 .font_weight(FontWeight::SEMIBOLD)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .text_color(hx(if st.running { p.lime } else { p.cyan }))
+                                 .child(if st.template.is_empty() {
+                                     "agent".to_string()
+@@ -1282,7 +1424,7 @@ impl AppView {
                                  .flex_1()
                                  .min_w_0()
                                  .font_family(FONT_MONO)
@@ -13205,7 +14485,7 @@ index f43b979..d6291c8 100644
                                  .text_color(hx(p.muted))
                                  .truncate()
                                  .child(tools_s),
-@@ -1290,7 +1342,7 @@ impl AppView {
+@@ -1290,7 +1432,7 @@ impl AppView {
                          .child(
                              div()
                                  .font_family(FONT_MONO)
@@ -13214,7 +14494,7 @@ index f43b979..d6291c8 100644
                                  .text_color(hx(row_color))
                                  .child(format!(
                                      "{} · {}",
-@@ -1317,8 +1369,12 @@ impl AppView {
+@@ -1317,8 +1459,12 @@ impl AppView {
              .h_full()
              .overflow_y_scroll()
              .p(px(16.))
@@ -13229,7 +14509,16 @@ index f43b979..d6291c8 100644
              .border_1()
              .border_color(hxa(accent, 0.35))
              .child(col)
-@@ -1626,8 +1682,12 @@ impl AppView {
+@@ -1455,7 +1601,7 @@ impl AppView {
+                         .child(
+                             div()
+                                 .font_family(FONT_MONO)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .text_color(hx(p.faint))
+                                 .truncate()
+                                 .child(if d.project_path.is_empty() {
+@@ -1626,8 +1772,12 @@ impl AppView {
              .h_full()
              .overflow_y_scroll()
              .p(px(16.))
@@ -13244,7 +14533,7 @@ index f43b979..d6291c8 100644
              .border_1()
              .border_color(hxa(accent, 0.35))
              .child(col)
-@@ -1804,7 +1864,7 @@ impl AppView {
+@@ -1804,7 +1954,7 @@ impl AppView {
              tag_row = tag_row.child(
                  div()
                      .font_family(FONT_MONO)
@@ -13253,7 +14542,7 @@ index f43b979..d6291c8 100644
                      .text_color(hx(p.faint))
                      .child("no tags"),
              );
-@@ -1845,7 +1905,7 @@ impl AppView {
+@@ -1845,7 +1995,7 @@ impl AppView {
                          div()
                              .font_family(FONT_MONO)
                              .font_weight(FontWeight::SEMIBOLD)
@@ -13262,7 +14551,7 @@ index f43b979..d6291c8 100644
                              .text_color(hx(p.violet))
                              .child(tag_s.clone()),
                      )
-@@ -1916,7 +1976,7 @@ impl AppView {
+@@ -1916,7 +2066,7 @@ impl AppView {
              .child(
                  div()
                      .font_family(FONT_MONO)
@@ -13271,7 +14560,7 @@ index f43b979..d6291c8 100644
                      .text_color(hx(p.faint))
                      .whitespace_normal()
                      .child("Pinned chats sort first and show on DECK. Tags and notes are saved in history_meta.json. EXPORT MD writes the chat as Markdown and copies it."),
-@@ -2034,6 +2094,23 @@ pub fn current_first(chats: Vec<ChatSummary>, keys: &[String]) -> Vec<ChatSummar
+@@ -2034,6 +2184,23 @@ pub fn current_first(chats: Vec<ChatSummary>, keys: &[String]) -> Vec<ChatSummar
      open
  }
  
@@ -13295,7 +14584,7 @@ index f43b979..d6291c8 100644
  /// History filters, notes, pins, and export state (item 14).
  #[derive(Default)]
  pub struct HistoryUi {
-@@ -2049,7 +2126,10 @@ pub struct HistoryUi {
+@@ -2049,7 +2216,10 @@ pub struct HistoryUi {
  
  #[cfg(test)]
  mod tests {
@@ -13307,7 +14596,7 @@ index f43b979..d6291c8 100644
      use crate::util::now_ms;
      use std::path::PathBuf;
  
-@@ -2167,6 +2247,39 @@ mod tests {
+@@ -2167,6 +2337,39 @@ mod tests {
          assert_eq!(meta.note(&chats[2].key()), "remember this");
      }
  
@@ -13348,18 +14637,26 @@ index f43b979..d6291c8 100644
      fn today_cutoff_is_inside_the_current_day() {
          let start = start_of_today_ms();
 diff --git a/src/views_messages.rs b/src/views_messages.rs
-index 3d24daa..c048764 100644
+index 3d24daa..a9f744a 100644
 --- a/src/views_messages.rs
 +++ b/src/views_messages.rs
-@@ -5,7 +5,7 @@ use gpui_kit::*;
- use crate::app::{AppView, OUTER_PAD};
+@@ -2,13 +2,13 @@ use gpui_kit::assets::IconName;
+ use gpui_kit::prelude::FluentBuilder as _;
+ use gpui_kit::*;
+ 
+-use crate::app::{AppView, OUTER_PAD};
++use crate::app::AppView;
  use crate::config;
  use crate::control::ThreadRow;
 -use crate::theme::{hx, hxa, pal};
 +use crate::theme::{hsa, hx, hxa, pal};
  use crate::threads::{self, EntryKind, ThreadState};
  use crate::util::*;
- use crate::views_common::page_header;
+-use crate::views_common::page_header;
++use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, page_header};
+ use crate::widgets::*;
+ 
+ fn state_color(state: ThreadState) -> u32 {
 @@ -78,20 +78,26 @@ fn thread_row(
          .gap_2()
          .p(px(9.))
@@ -13414,6 +14711,24 @@ index 3d24daa..c048764 100644
          )
          .child(
              div()
+@@ -133,7 +146,7 @@ fn thread_row(
+                 .child(
+                     div()
+                         .font_family(FONT_MONO)
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .text_color(hx(p.text_soft))
+                         .truncate()
+                         .child(people),
+@@ -141,7 +154,7 @@ fn thread_row(
+                 .child(
+                     div()
+                         .font_family(FONT_MONO)
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .text_color(hx(p.muted))
+                         .truncate()
+                         .child(last_text),
 @@ -153,7 +166,7 @@ fn thread_row(
                          .gap_2()
                          .w_full()
@@ -13450,6 +14765,15 @@ index 3d24daa..c048764 100644
          .hover(|s| s.bg(hxa(p.violet, 0.16)))
          .on_click(cx.listener(move |this, _, _, cx| {
              this.messages_broadcast = Some(bid_click.clone());
+@@ -240,7 +249,7 @@ fn broadcast_header(
+                 .min_w_0()
+                 .font_family(FONT_MONO)
+                 .font_weight(FontWeight::SEMIBOLD)
+-                .text_size(px(9.5))
++                .text_size(px(10.))
+                 .text_color(hx(p.violet))
+                 .truncate()
+                 .child(label),
 @@ -349,7 +358,9 @@ impl AppView {
  
          // ---------------------------------------------------------------- left
@@ -13548,6 +14872,35 @@ index 3d24daa..c048764 100644
                  .into_any_element()
          };
  
+@@ -627,8 +646,8 @@ impl AppView {
+             .w_full()
+             .flex()
+             .flex_col()
+-            .px(px(OUTER_PAD + 4.))
+-            .pt(px(14.))
++            .px(px(PAGE_PAD_X))
++            .pt(px(PAGE_PAD_Y))
+             .child(header)
+             .child(
+                 div()
+@@ -637,7 +656,7 @@ impl AppView {
+                     .flex_1()
+                     .min_h_0()
+                     .w_full()
+-                    .pb(px(OUTER_PAD))
++                    .pb(px(PAGE_PAD_Y))
+                     .child(left)
+                     .child(detail),
+             )
+@@ -698,7 +717,7 @@ impl AppView {
+             .w_full()
+             .flex_none()
+             .font_family(FONT_MONO)
+-            .text_size(px(9.5))
++            .text_size(px(10.))
+             .text_color(hx(p.muted))
+             .child(div().flex_1().min_w_0().truncate().child(format!(
+                 "{} · {} · {} entries · {}",
 @@ -735,7 +754,11 @@ impl AppView {
              .gap_1()
              .pr(px(4.));
@@ -13672,7 +15025,16 @@ index 3d24daa..c048764 100644
          for m in &members {
              let tid = m.id.clone();
              let target = if m.target.is_empty() {
-@@ -1102,11 +1150,15 @@ impl AppView {
+@@ -1088,7 +1136,7 @@ impl AppView {
+                             .w(px(104.))
+                             .flex_none()
+                             .font_family(FONT_MONO)
+-                            .text_size(px(9.5))
++                            .text_size(px(10.))
+                             .text_color(hx(p.cyan))
+                             .truncate()
+                             .child(format!("#{}", one_line(&m.id, 18))),
+@@ -1102,16 +1150,20 @@ impl AppView {
              .flex()
              .flex_col()
              .gap_2()
@@ -13692,31 +15054,43 @@ index 3d24daa..c048764 100644
              .child(head)
              .child(
                  div()
+                     .font_family(FONT_MONO)
+-                    .text_size(px(9.5))
++                    .text_size(px(10.))
+                     .text_color(hx(p.muted))
+                     .whitespace_normal()
+                     .child("One request went to each target, with one thread per target. The table shows each target's state, latest answer, and thread id. Open a row to see its timeline, follow up, or export it."),
 diff --git a/src/views_overview.rs b/src/views_overview.rs
-index 36b6f60..dc4d921 100644
+index 36b6f60..d9b62e7 100644
 --- a/src/views_overview.rs
 +++ b/src/views_overview.rs
-@@ -11,7 +11,7 @@ use crate::app::{AppView, Nav};
+@@ -11,9 +11,11 @@ use crate::app::{AppView, Nav};
  use crate::config::{MAX_CHAT_TABS, MAX_PROFILES, account_tabs, tab_account};
  use crate::history::{ChatSummary, TranscriptRole};
  use crate::stats::shorten_path;
 -use crate::theme::{accent_for_slot, hx, hxa, pal};
 +use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
  use crate::util::*;
- use crate::views_common::page_header;
+-use crate::views_common::page_header;
++use crate::views_common::{
++    CARD_PAD, CARD_RADIUS, PAGE_PAD_X, PAGE_PAD_Y, TILE_RADIUS, page_header,
++};
  use crate::widgets::*;
-@@ -50,26 +50,32 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
+ 
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+@@ -50,26 +52,33 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
          .flex()
          .flex_col()
          .gap_1()
 -        .p(px(11.))
 -        .rounded(px(12.))
-+        .p(px(14.))
-+        .rounded(px(16.))
++        .px(px(CARD_PAD))
++        .py(px(PAGE_PAD_Y))
++        .rounded(px(CARD_RADIUS))
          .flex_1()
 -        .min_w_0()
 -        .bg(hx(p.panel))
-+        .min_w(px(150.))
++        .min_w(px(160.))
 +        .bg(linear_gradient(
 +            155.,
 +            linear_color_stop(hsa(color, 0.18), 0.),
@@ -13745,12 +15119,12 @@ index 36b6f60..dc4d921 100644
                  .text_color(hx(color))
                  .truncate()
                  .child(value),
-@@ -77,13 +83,41 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
+@@ -77,13 +86,41 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
          .child(
              div()
                  .font_family(FONT_MONO)
 -                .text_size(px(9.))
-+                .text_size(px(9.5))
++                .text_size(px(10.))
                  .text_color(hx(p.muted))
                  .truncate()
                  .child(sub),
@@ -13788,7 +15162,7 @@ index 36b6f60..dc4d921 100644
  impl AppView {
      pub fn render_visual(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
          let p = pal();
-@@ -110,7 +144,7 @@ impl AppView {
+@@ -110,7 +147,7 @@ impl AppView {
              .into_any_element();
          let header = page_header(
              "VISUAL OVERVIEW",
@@ -13797,7 +15171,18 @@ index 36b6f60..dc4d921 100644
              p.cyan,
              Some(toggle),
          );
-@@ -176,6 +210,7 @@ impl AppView {
+@@ -126,8 +163,8 @@ impl AppView {
+             .flex_1()
+             .min_h_0()
+             .w_full()
+-            .px(px(18.))
+-            .py(px(14.))
++            .px(px(PAGE_PAD_X))
++            .py(px(PAGE_PAD_Y))
+             .child(header)
+             .child(body)
+             .into_any_element()
+@@ -176,6 +213,7 @@ impl AppView {
          let stats = self.stats.clone();
          let kpis = div()
              .flex()
@@ -13805,7 +15190,7 @@ index 36b6f60..dc4d921 100644
              .gap_3()
              .w_full()
              .child(kpi_card(
-@@ -216,6 +251,297 @@ impl AppView {
+@@ -216,6 +254,299 @@ impl AppView {
              ));
          col = col.child(kpis);
  
@@ -13877,8 +15262,9 @@ index 36b6f60..dc4d921 100644
 +                    .flex_col()
 +                    .gap_1()
 +                    .w_full()
-+                    .p(px(10.))
-+                    .rounded(px(10.))
++                    .px(px(12.))
++                    .py(px(10.))
++                    .rounded(px(TILE_RADIUS))
 +                    .bg(hxa(p.bg_deep, 0.6))
 +                    .border_1()
 +                    .border_color(hx(p.border))
@@ -13893,7 +15279,7 @@ index 36b6f60..dc4d921 100644
 +                    .child(
 +                        div()
 +                            .font_family(FONT_MONO)
-+                            .text_size(px(9.5))
++                            .text_size(px(10.))
 +                            .text_color(hx(p.muted))
 +                            .whitespace_normal()
 +                            .child("Add work in one line and Buffy spreads it across idle accounts: buffdeck-msg task add \"your task\""),
@@ -13991,15 +15377,16 @@ index 36b6f60..dc4d921 100644
 +                    .flex_col()
 +                    .gap_1()
 +                    .w_full()
-+                    .p(px(10.))
-+                    .rounded(px(10.))
++                    .px(px(12.))
++                    .py(px(10.))
++                    .rounded(px(TILE_RADIUS))
 +                    .bg(hxa(p.bg_deep, 0.6))
 +                    .border_1()
 +                    .border_color(hx(p.border))
 +                    .child(
 +                        div()
 +                            .font_family(FONT_MONO)
-+                            .text_size(px(9.5))
++                            .text_size(px(10.))
 +                            .text_color(hx(p.text_soft))
 +                            .whitespace_normal()
 +                            .child("Decisions, status and handoffs live here, so nobody has to remember them."),
@@ -14007,7 +15394,7 @@ index 36b6f60..dc4d921 100644
 +                    .child(
 +                        div()
 +                            .font_family(FONT_MONO)
-+                            .text_size(px(9.5))
++                            .text_size(px(10.))
 +                            .text_color(hx(p.muted))
 +                            .whitespace_normal()
 +                            .child("Save one with: buffdeck-msg memory add decision \"what we chose\""),
@@ -14037,7 +15424,7 @@ index 36b6f60..dc4d921 100644
 +                                .flex_1()
 +                                .min_w_0()
 +                                .font_family(FONT_MONO)
-+                                .text_size(px(9.5))
++                                .text_size(px(10.))
 +                                .text_color(hx(p.text_soft))
 +                                .truncate()
 +                                .child(one_line(&n.text, 92)),
@@ -14103,7 +15490,28 @@ index 36b6f60..dc4d921 100644
          // Saved prompt summary strip.
          if total_queued > 0 || recovered > 0 {
              let first_batch_key = self
-@@ -348,10 +674,14 @@ impl AppView {
+@@ -255,8 +586,9 @@ impl AppView {
+                 .items_center()
+                 .gap_2()
+                 .w_full()
+-                .p(px(10.))
+-                .rounded(px(12.))
++                .px(px(12.))
++                .py(px(10.))
++                .rounded(px(TILE_RADIUS))
+                 .bg(hxa(p.amber, 0.06))
+                 .border_1()
+                 .border_color(hxa(p.amber, 0.28))
+@@ -278,7 +610,7 @@ impl AppView {
+                         .child(
+                             div()
+                                 .font_family(FONT_MONO)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .text_color(hx(p.text_soft))
+                                 .truncate()
+                                 .child(latest),
+@@ -348,10 +680,14 @@ impl AppView {
                      .gap_2()
                      .w_full()
                      .py(px(34.))
@@ -14121,7 +15529,7 @@ index 36b6f60..dc4d921 100644
                      .child(icon(IconName::Monitor, p.cyan, 22.))
                      .child(
                          div()
-@@ -369,12 +699,12 @@ impl AppView {
+@@ -369,12 +705,12 @@ impl AppView {
                              .text_center()
                              .max_w(px(460.))
                              .whitespace_normal()
@@ -14136,7 +15544,7 @@ index 36b6f60..dc4d921 100644
                  for t in chunk {
                      row = row.child(self.render_visual_window_card(*t, now, cx));
                  }
-@@ -396,7 +726,7 @@ impl AppView {
+@@ -396,7 +732,7 @@ impl AppView {
                  .child(section_label("ACCOUNTS & LAUNCHERS", p.muted))
                  .child(div().flex_1()),
          );
@@ -14145,7 +15553,7 @@ index 36b6f60..dc4d921 100644
          for account in 0..MAX_PROFILES {
              acc_row = acc_row.child(self.render_visual_account_card(account, window, cx));
          }
-@@ -436,7 +766,7 @@ impl AppView {
+@@ -436,7 +772,7 @@ impl AppView {
              );
          } else {
              for chunk in recent.chunks(2) {
@@ -14154,7 +15562,7 @@ index 36b6f60..dc4d921 100644
                  for c in chunk {
                      row = row.child(self.render_visual_recent_card(c, cx));
                  }
-@@ -551,12 +881,16 @@ impl AppView {
+@@ -551,12 +887,16 @@ impl AppView {
              .flex()
              .items_center()
              .gap_2()
@@ -14175,7 +15583,7 @@ index 36b6f60..dc4d921 100644
              .child(
                  div()
                      .flex()
-@@ -571,7 +905,7 @@ impl AppView {
+@@ -571,7 +911,7 @@ impl AppView {
                  div()
                      .font_family(FONT_MONO)
                      .font_weight(FontWeight::SEMIBOLD)
@@ -14184,7 +15592,7 @@ index 36b6f60..dc4d921 100644
                      .text_color(hx(accent))
                      .flex_none()
                      .child(format!("A{} · {}", account + 1, name)),
-@@ -614,7 +948,7 @@ impl AppView {
+@@ -614,7 +954,7 @@ impl AppView {
                          el.child(
                              div()
                                  .font_family(FONT_MONO)
@@ -14193,7 +15601,7 @@ index 36b6f60..dc4d921 100644
                                  .text_color(hx(p.muted))
                                  .child(format!("active {}", fmt_ago(t))),
                          )
-@@ -634,7 +968,7 @@ impl AppView {
+@@ -634,7 +974,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -14202,7 +15610,7 @@ index 36b6f60..dc4d921 100644
                              .text_color(hx(p.muted))
                              .truncate()
                              .child(if cwd.trim().is_empty() {
-@@ -660,11 +994,15 @@ impl AppView {
+@@ -660,16 +1000,20 @@ impl AppView {
                  .flex_col()
                  .gap_1()
                  .w_full()
@@ -14222,7 +15630,22 @@ index 36b6f60..dc4d921 100644
                  .child(section_label("LAST PROMPT", p.muted))
                  .child(
                      div()
-@@ -729,7 +1067,7 @@ impl AppView {
+                         .font_family(FONT_MONO)
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .line_height(px(14.))
+                         .text_color(hx(if last_prompt.trim().is_empty() {
+                             p.faint
+@@ -691,7 +1035,7 @@ impl AppView {
+                 .child(
+                     div()
+                         .font_family(FONT_MONO)
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .line_height(px(14.))
+                         .text_color(hx(if last_answer.trim().is_empty() {
+                             p.faint
+@@ -729,7 +1073,7 @@ impl AppView {
                      div()
                          .font_family(FONT_MONO)
                          .font_weight(FontWeight::SEMIBOLD)
@@ -14231,7 +15654,7 @@ index 36b6f60..dc4d921 100644
                          .text_color(hx(if ctx_tokens.is_some() {
                              ctx_color
                          } else {
-@@ -860,14 +1198,18 @@ impl AppView {
+@@ -860,14 +1204,18 @@ impl AppView {
              .min_w(px(260.))
              .flex()
              .flex_col()
@@ -14254,7 +15677,7 @@ index 36b6f60..dc4d921 100644
              } else {
                  hx(p.border)
              })
-@@ -889,7 +1231,8 @@ impl AppView {
+@@ -889,7 +1237,8 @@ impl AppView {
              .get(account)
              .map(|p| (p.name.clone(), p.email.clone(), p.logged_in, p.held))
              .unwrap_or_else(|| (format!("Account {}", account + 1), None, false, false));
@@ -14264,7 +15687,7 @@ index 36b6f60..dc4d921 100644
          let tabs: Vec<usize> = account_tabs(account).collect();
          let live_n = tabs
              .iter()
-@@ -932,13 +1275,17 @@ impl AppView {
+@@ -932,13 +1281,17 @@ impl AppView {
              .flex()
              .flex_col()
              .gap_1()
@@ -14286,7 +15709,7 @@ index 36b6f60..dc4d921 100644
              .child(
                  div()
                      .flex()
-@@ -985,7 +1332,7 @@ impl AppView {
+@@ -985,7 +1338,7 @@ impl AppView {
              .child(
                  div()
                      .font_family(FONT_MONO)
@@ -14295,7 +15718,7 @@ index 36b6f60..dc4d921 100644
                      .text_color(hx(p.muted))
                      .truncate()
                      .child(profile_email.clone().unwrap_or_else(|| {
-@@ -1003,7 +1350,7 @@ impl AppView {
+@@ -1003,7 +1356,7 @@ impl AppView {
              .child(
                  div()
                      .font_family(FONT_MONO)
@@ -14304,7 +15727,7 @@ index 36b6f60..dc4d921 100644
                      .text_color(hx(p.text_soft))
                      .child(format!(
                          "{} live · {} queued{}",
-@@ -1141,7 +1488,7 @@ impl AppView {
+@@ -1141,7 +1494,7 @@ impl AppView {
                  el.child(
                      div()
                          .font_family(FONT_MONO)
@@ -14313,7 +15736,7 @@ index 36b6f60..dc4d921 100644
                          .text_color(hx(p.muted))
                          .child(when),
                  )
-@@ -1211,11 +1558,15 @@ impl AppView {
+@@ -1211,11 +1564,15 @@ impl AppView {
              .flex()
              .flex_col()
              .gap_2()
@@ -14333,7 +15756,7 @@ index 36b6f60..dc4d921 100644
              .child(
                  div()
                      .flex()
-@@ -1235,7 +1586,7 @@ impl AppView {
+@@ -1235,7 +1592,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -14342,7 +15765,7 @@ index 36b6f60..dc4d921 100644
                              .text_color(hx(p.muted))
                              .truncate()
                              .max_w(px(150.))
-@@ -1248,13 +1599,17 @@ impl AppView {
+@@ -1248,13 +1605,17 @@ impl AppView {
                      .flex_col()
                      .gap_1()
                      .w_full()
@@ -14364,7 +15787,7 @@ index 36b6f60..dc4d921 100644
                              .text_color(hx(if prompt.trim().is_empty() {
                                  p.faint
                              } else {
-@@ -1270,7 +1625,7 @@ impl AppView {
+@@ -1270,7 +1631,7 @@ impl AppView {
                      .child(
                          div()
                              .font_family(FONT_MONO)
@@ -14374,18 +15797,21 @@ index 36b6f60..dc4d921 100644
                                  p.faint
                              } else {
 diff --git a/src/views_prompts.rs b/src/views_prompts.rs
-index 4bbc5ff..e8e977a 100644
+index 4bbc5ff..58e6269 100644
 --- a/src/views_prompts.rs
 +++ b/src/views_prompts.rs
-@@ -9,7 +9,7 @@ use gpui_kit::*;
+@@ -9,9 +9,9 @@ use gpui_kit::*;
  use crate::app::{AppView, Nav};
  use crate::config::{MAX_CHAT_TABS, tab_account};
  use crate::prompts::{self, RecoveryBatch};
 -use crate::theme::{accent_for_slot, hx, hxa, pal};
 +use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
  use crate::util::*;
- use crate::views_common::page_header;
+-use crate::views_common::page_header;
++use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, page_header};
  use crate::widgets::*;
+ 
+ #[derive(Default)]
 @@ -360,7 +360,9 @@ impl AppView {
              .into_any_element();
  
@@ -14397,6 +15823,15 @@ index 4bbc5ff..e8e977a 100644
              .flex_none()
              .h_full()
              .min_h_0()
+@@ -402,7 +404,7 @@ impl AppView {
+             list = list.child(
+                 div()
+                     .font_family(FONT_MONO)
+-                    .text_size(px(9.5))
++                    .text_size(px(10.))
+                     .text_color(hx(p.muted))
+                     .whitespace_normal()
+                     .pb(px(6.))
 @@ -466,17 +468,18 @@ impl AppView {
                      .flex()
                      .flex_col()
@@ -14424,6 +15859,15 @@ index 4bbc5ff..e8e977a 100644
                      } else {
                          hx(p.border)
                      })
+@@ -488,7 +491,7 @@ impl AppView {
+                     .child(
+                         div()
+                             .font_family(FONT_MONO)
+-                            .text_size(px(9.5))
++                            .text_size(px(10.))
+                             .text_color(hx(p.text_soft))
+                             .truncate()
+                             .child(preview),
 @@ -496,7 +499,7 @@ impl AppView {
                      .child(
                          div()
@@ -14433,6 +15877,15 @@ index 4bbc5ff..e8e977a 100644
                              .text_color(hx(p.muted))
                              .child(format!(
                                  "{} · {} prompt{}",
+@@ -526,7 +529,7 @@ impl AppView {
+             list = list.child(
+                 div()
+                     .font_family(FONT_MONO)
+-                    .text_size(px(9.5))
++                    .text_size(px(10.))
+                     .text_color(hx(p.muted))
+                     .whitespace_normal()
+                     .pb(px(6.))
 @@ -575,17 +578,17 @@ impl AppView {
                      .flex()
                      .flex_col()
@@ -14459,6 +15912,15 @@ index 4bbc5ff..e8e977a 100644
                      } else {
                          hx(p.border)
                      })
+@@ -597,7 +600,7 @@ impl AppView {
+                     .child(
+                         div()
+                             .font_family(FONT_MONO)
+-                            .text_size(px(9.5))
++                            .text_size(px(10.))
+                             .text_color(hx(p.text_soft))
+                             .truncate()
+                             .child(
 @@ -610,7 +613,7 @@ impl AppView {
                      .child(
                          div()
@@ -14486,6 +15948,24 @@ index 4bbc5ff..e8e977a 100644
  
          let selected_tab = selected_key
              .as_deref()
+@@ -727,7 +734,7 @@ impl AppView {
+                                 .child(
+                                     div()
+                                         .font_family(FONT_MONO)
+-                                        .text_size(px(9.5))
++                                        .text_size(px(10.))
+                                         .text_color(hx(p.muted))
+                                         .child(format!(
+                                             "Saved queue · {} prompt{}",
+@@ -822,7 +829,7 @@ impl AppView {
+                                 .flex_1()
+                                 .min_w_0()
+                                 .font_family(FONT_MONO)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .text_color(hx(p.amber))
+                                 .whitespace_normal()
+                                 .child("The prompt queue is off. Saved prompts wait here and do not send; edit or add prompts in DECK after you turn the queue on."),
 @@ -867,9 +874,13 @@ impl AppView {
                                  .flex_1()
                                  .min_w_0()
@@ -14529,6 +16009,24 @@ index 4bbc5ff..e8e977a 100644
                              .text_color(hx(p.muted))
                              .child(if idx == 0 {
                                  "NEXT TO SEND".to_string()
+@@ -1032,7 +1047,7 @@ impl AppView {
+                                 .child(
+                                     div()
+                                         .font_family(FONT_MONO)
+-                                        .text_size(px(9.5))
++                                        .text_size(px(10.))
+                                         .text_color(hx(p.muted))
+                                         .child(format!(
+                                             "{} prompt{} · {}",
+@@ -1104,7 +1119,7 @@ impl AppView {
+                 .child(
+                     div()
+                         .font_family(FONT_MONO)
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .text_color(hx(p.muted))
+                         .whitespace_normal()
+                         .child(format!(
 @@ -1147,7 +1162,7 @@ impl AppView {
                              .flex_1()
                              .min_w_0()
@@ -14592,7 +16090,7 @@ index 4bbc5ff..e8e977a 100644
 +                    .child(
 +                        div()
 +                            .font_family(FONT_MONO)
-+                            .text_size(px(9.5))
++                            .text_size(px(10.))
 +                            .text_color(hx(p.cyan))
 +                            .child(if query.is_empty() {
 +                                "Tip: buffdeck-msg queue assist shapes a rough prompt for you."
@@ -14602,6 +16100,17 @@ index 4bbc5ff..e8e977a 100644
                      ),
              );
          }
+@@ -1263,8 +1308,8 @@ impl AppView {
+             .flex_1()
+             .min_h_0()
+             .w_full()
+-            .px(px(18.))
+-            .py(px(14.))
++            .px(px(PAGE_PAD_X))
++            .py(px(PAGE_PAD_Y))
+             .child(page_header(
+                 "PROMPTS",
+                 "saved queues · recovered prompts · edit, restore, copy, dismiss",
 diff --git a/src/views_settings.rs b/src/views_settings.rs
 index 84da370..fa30dce 100644
 --- a/src/views_settings.rs
@@ -15090,18 +16599,24 @@ index 84da370..fa30dce 100644
 +    }
 +}
 diff --git a/src/views_stats.rs b/src/views_stats.rs
-index ef8d211..38c881c 100644
+index ef8d211..d094ccb 100644
 --- a/src/views_stats.rs
 +++ b/src/views_stats.rs
-@@ -3,7 +3,7 @@ use gpui_kit::*;
+@@ -1,11 +1,11 @@
+ use gpui_kit::prelude::FluentBuilder as _;
+ use gpui_kit::*;
  
- use crate::app::{AppView, OUTER_PAD};
+-use crate::app::{AppView, OUTER_PAD};
++use crate::app::AppView;
  use crate::charts::{Slice, area_chart, donut_card_body, hbar_rows, vbar_chart};
 -use crate::theme::{accent_for_slot, hx, pal};
 +use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
  use crate::util::*;
- use crate::views_common::{card, page_header};
+-use crate::views_common::{card, page_header};
++use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, SECTION_GAP, card, page_header};
  use crate::widgets::*;
+ 
+ impl AppView {
 @@ -27,28 +27,36 @@ impl AppView {
          let profiles = self.profiles.clone();
  
@@ -15154,9 +16669,10 @@ index ef8d211..38c881c 100644
                          div()
                              .font_family(FONT_MONO)
 -                            .font_weight(FontWeight::SEMIBOLD)
-+                            .font_weight(FontWeight::BOLD)
-                             .text_size(px(9.5))
+-                            .text_size(px(9.5))
 -                            .text_color(hx(if active { p.cyan } else { p.muted }))
++                            .font_weight(FontWeight::BOLD)
++                            .text_size(px(10.))
 +                            .text_color(hx(if active { p.text } else { p.muted }))
                              .whitespace_nowrap()
                              .child(format!("{}D", d)),
@@ -15221,16 +16737,42 @@ index ef8d211..38c881c 100644
                                          .text_color(hx(p.muted))
                                          .child("CREDITS PER DAY · estimate")
                                          .child(format!("· {:.2} total", credit_total)),
-@@ -399,7 +418,7 @@ impl AppView {
+@@ -387,7 +406,7 @@ impl AppView {
+                                 .items_center()
+                                 .gap_3()
+                                 .font_family(FONT_MONO)
+-                                .text_size(px(9.5))
++                                .text_size(px(10.))
+                                 .text_color(hx(p.muted))
+                                 .child(format!(
+                                     "today {} tokens · {} messages",
+@@ -399,12 +418,19 @@ impl AppView {
                          .into_any_element()
                      },
                  )))
 -                .child(div().w(px(430.)).flex_none().child(card(
-+                .child(div().w(relative(0.36)).min_w(px(250.)).max_w(px(430.)).flex_none().child(card(
-                     "TOOLS MIX",
-                     "which tools do the most work",
-                     p.violet,
-@@ -439,7 +458,7 @@ impl AppView {
+-                    "TOOLS MIX",
+-                    "which tools do the most work",
+-                    p.violet,
+-                    tools_donut,
+-                ))),
++                .child(
++                    div()
++                        .w(relative(0.36))
++                        .min_w(px(250.))
++                        .max_w(px(430.))
++                        .flex_none()
++                        .child(card(
++                            "TOOLS MIX",
++                            "which tools do the most work",
++                            p.violet,
++                            tools_donut,
++                        )),
++                ),
+         );
+ 
+         // Row 2: account split + projects.
+@@ -439,7 +465,7 @@ impl AppView {
          let accounts_body: AnyElement = if account_rows.is_empty() {
              empty_state(
                  "NO ACCOUNT DATA",
@@ -15239,7 +16781,7 @@ index ef8d211..38c881c 100644
                  p.muted,
              )
              .into_any_element()
-@@ -473,11 +492,15 @@ impl AppView {
+@@ -473,11 +499,15 @@ impl AppView {
                      .w_full()
                      .px(px(10.))
                      .py(px(7.))
@@ -15258,7 +16800,7 @@ index ef8d211..38c881c 100644
                      .child(
                          div()
                              .flex_1()
-@@ -533,7 +556,7 @@ impl AppView {
+@@ -533,7 +563,7 @@ impl AppView {
                              .child(
                                  div()
                                      .font_family(FONT_MONO)
@@ -15267,25 +16809,90 @@ index ef8d211..38c881c 100644
                                      .text_color(hx(color))
                                      .whitespace_nowrap()
                                      .child(format!(
-@@ -599,7 +622,7 @@ impl AppView {
+@@ -599,12 +629,19 @@ impl AppView {
                  .gap_3()
                  .w_full()
                  .flex_none()
 -                .child(div().w(px(430.)).flex_none().child(card(
-+                .child(div().w(relative(0.36)).min_w(px(250.)).max_w(px(430.)).flex_none().child(card(
-                     "ACCOUNT SPLIT",
-                     "prompt tokens per account",
-                     p.cyan,
-@@ -731,7 +754,7 @@ impl AppView {
+-                    "ACCOUNT SPLIT",
+-                    "prompt tokens per account",
+-                    p.cyan,
+-                    accounts_body,
+-                )))
++                .child(
++                    div()
++                        .w(relative(0.36))
++                        .min_w(px(250.))
++                        .max_w(px(430.))
++                        .flex_none()
++                        .child(card(
++                            "ACCOUNT SPLIT",
++                            "prompt tokens per account",
++                            p.cyan,
++                            accounts_body,
++                        )),
++                )
+                 .child(div().flex_1().min_w_0().child(card(
+                     "PROJECTS BY TOKENS",
+                     "where the work happens",
+@@ -671,7 +708,7 @@ impl AppView {
+                         .items_center()
+                         .gap_3()
+                         .font_family(FONT_MONO)
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .text_color(hx(p.muted))
+                         .child(format!("{} → {}", fmt_k(first), fmt_k(last)))
+                         .child(format!("· peak {}", fmt_k(peak)))
+@@ -731,12 +768,19 @@ impl AppView {
                      p.pink,
                      ctx_body,
                  )))
 -                .child(div().w(px(430.)).flex_none().child(card(
-+                .child(div().w(relative(0.36)).min_w(px(250.)).max_w(px(430.)).flex_none().child(card(
-                     "TOOL BREAKDOWN",
-                     "total calls per tool",
-                     p.cyan,
-@@ -792,11 +815,15 @@ fn budget_bar(label: &str, text: &str, frac: f32, color: u32) -> Div {
+-                    "TOOL BREAKDOWN",
+-                    "total calls per tool",
+-                    p.cyan,
+-                    tool_rows_body,
+-                ))),
++                .child(
++                    div()
++                        .w(relative(0.36))
++                        .min_w(px(250.))
++                        .max_w(px(430.))
++                        .flex_none()
++                        .child(card(
++                            "TOOL BREAKDOWN",
++                            "total calls per tool",
++                            p.cyan,
++                            tool_rows_body,
++                        )),
++                ),
+         );
+ 
+         // Compact daily activity strip (one small chart, not three).
+@@ -754,8 +798,8 @@ impl AppView {
+             .w_full()
+             .flex()
+             .flex_col()
+-            .px(px(OUTER_PAD + 4.))
+-            .pt(px(14.))
++            .px(px(PAGE_PAD_X))
++            .pt(px(PAGE_PAD_Y))
+             .child(page_header(
+                 "STATS",
+                 "tokens, tools, sessions and context for every account and the Freebuff desktop app",
+@@ -764,7 +808,9 @@ impl AppView {
+             ))
+             .child(kpis);
+         if any_budget {
+-            root = root.child(div().h(px(10.)).flex_none()).child(budget_strip);
++            root = root
++                .child(div().h(px(SECTION_GAP)).flex_none())
++                .child(budget_strip);
+         }
+         root.child(div().h(px(12.)).flex_none())
+             .child(scroll)
+@@ -792,11 +838,15 @@ fn budget_bar(label: &str, text: &str, frac: f32, color: u32) -> Div {
          .gap_1()
          .w_full()
          .px(px(12.))
@@ -15305,8 +16912,17 @@ index ef8d211..38c881c 100644
          .child(
              div()
                  .flex()
+@@ -808,7 +858,7 @@ fn budget_bar(label: &str, text: &str, frac: f32, color: u32) -> Div {
+                 .child(
+                     div()
+                         .font_family(FONT_MONO)
+-                        .text_size(px(9.5))
++                        .text_size(px(10.))
+                         .text_color(hx(color))
+                         .whitespace_nowrap()
+                         .child(text.to_string()),
 diff --git a/src/widgets.rs b/src/widgets.rs
-index 0c08bde..0f577ab 100644
+index 0c08bde..4237bb3 100644
 --- a/src/widgets.rs
 +++ b/src/widgets.rs
 @@ -2,11 +2,31 @@ use gpui_kit::assets::IconName;
@@ -15416,12 +17032,14 @@ index 0c08bde..0f577ab 100644
      }
  }
  
-@@ -72,8 +118,8 @@ pub fn button_base(
+@@ -71,9 +117,9 @@ pub fn button_base(
+         .items_center()
          .justify_center()
          .gap_1()
-         .h(px(crate::scale::hit_height(crate::scale::scale(28., sc))))
+-        .h(px(crate::scale::hit_height(crate::scale::scale(28., sc))))
 -        .px(px(crate::scale::scale(12., sc)))
 -        .rounded(px(7.))
++        .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
 +        .px(px(crate::scale::scale(13., sc)))
 +        .rounded(px(9.))
          .cursor_pointer()
@@ -15491,15 +17109,18 @@ index 0c08bde..0f577ab 100644
          )
  }
  
-@@ -171,24 +225,34 @@ pub fn kpi(
+@@ -169,26 +223,36 @@ pub fn kpi(
+         .flex_col()
+         .gap_1()
          .flex_1()
-         .min_w(px(150.))
+-        .min_w(px(150.))
++        .min_w(px(160.))
          .px(px(16.))
 -        .py(px(13.))
 -        .rounded(px(12.))
 -        .bg(hx(p.card))
 +        .py(px(14.))
-+        .rounded(px(14.))
++        .rounded(px(16.))
 +        .bg(linear_gradient(
 +            160.,
 +            linear_color_stop(hsa(mix(accent, p.card, 0.82), 1.0), 0.),
@@ -15546,9 +17167,8 @@ index 0c08bde..0f577ab 100644
          .items_center()
          .justify_center()
 -        .gap_2()
--        .p(px(24.))
 +        .gap_3()
-+        .p(px(28.))
+         .p(px(24.))
 +        .child(
 +            div()
 +                .flex()
