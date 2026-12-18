@@ -37,6 +37,9 @@ except ImportError:
 DEFAULT_HUB = Path(__file__).resolve().parent
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
+PRIORITIES = ("low", "normal", "high", "urgent")
+MESSAGE_TYPES = ("message", "ask", "task", "status", "directive")
+DEFAULT_PRIORITY = "normal"
 
 
 class A2AError(Exception):
@@ -195,7 +198,7 @@ def pending_push(hub: Path) -> bool:
         if git(hub, "rev-parse", "--verify", "--quiet", remote_ref, check=False).returncode != 0:
             return True
         rng = f"{remote_ref}..HEAD"
-    proc = git(hub, "rev-list", "--count", rng, "--", "messages", "notes", check=False)
+    proc = git(hub, "rev-list", "--count", rng, "--", "messages", "notes", "receipts", check=False)
     if proc.returncode != 0:
         return False
     try:
@@ -305,7 +308,23 @@ def save_state(hub: Path, state: dict) -> None:
 # --- files -----------------------------------------------------------------
 
 
-META_KEYS = {"id", "from", "to", "date", "reply_to", "key", "author", "updated"}
+META_KEYS = {
+    "id",
+    "from",
+    "to",
+    "date",
+    "reply_to",
+    "key",
+    "author",
+    "updated",
+    "type",
+    "priority",
+    "subject",
+    "needs_reply",
+    "message",
+    "agent",
+    "kind",
+}
 
 
 def _meta_block(text: str) -> tuple[dict, str] | None:
@@ -379,6 +398,10 @@ def notes_dir(hub: Path) -> Path:
     return hub / "notes"
 
 
+def receipts_dir(hub: Path) -> Path:
+    return hub / "receipts"
+
+
 def iter_messages(hub: Path) -> list[dict]:
     root = messages_dir(hub)
     if not root.exists():
@@ -404,9 +427,61 @@ def context_map(messages: list[dict]) -> dict[str, dict]:
     return {m["id"]: m for m in messages}
 
 
+def message_type(message: dict) -> str:
+    kind = (message.get("type") or "").strip().lower()
+    if kind:
+        return kind
+    body = (message.get("body") or "").lstrip()
+    upper = body.upper()
+    if upper.startswith(("TASK:", "TASK (", "TASK FROM ")):
+        return "task"
+    if body.startswith(("DIRECTIVE:", "DIRECTIVE (universal):")):
+        return "directive"
+    return "message"
+
+
+def message_priority(message: dict) -> str:
+    return (message.get("priority") or DEFAULT_PRIORITY).strip().lower() or DEFAULT_PRIORITY
+
+
+def needs_reply(message: dict) -> bool:
+    kind = message_type(message)
+    if kind in ("ask", "task"):
+        return True
+    return str(message.get("needs_reply", "")).strip().lower() in ("yes", "true", "1")
+
+
+def compact_line(message: dict) -> str:
+    tags = []
+    kind = message_type(message)
+    priority = message_priority(message)
+    if kind != "message":
+        tags.append(kind)
+    if priority != DEFAULT_PRIORITY:
+        tags.append(priority)
+    if needs_reply(message) and kind not in ("ask", "task"):
+        tags.append("needs reply")
+    tag_text = f" [{' / '.join(tags)}]" if tags else ""
+    subject = message.get("subject") or snippet(message.get("body", ""), 60)
+    return f"{message['id']}  {message.get('date', '')}  {message['from']} -> {message['to']}{tag_text}  {subject}"
+
+
 def format_message(message: dict, context: dict[str, dict] | None = None) -> str:
     date = message.get("date", "").replace("T", " ").replace("Z", " UTC")
+    tags = []
+    kind = message_type(message)
+    priority = message_priority(message)
+    if kind != "message":
+        tags.append(kind.upper())
+    if priority != DEFAULT_PRIORITY:
+        tags.append(priority.upper())
+    if needs_reply(message) and kind not in ("ask", "task"):
+        tags.append("REPLY NEEDED")
     head = f"[{date}] from {message['from']} to {message['to']} (id {message['id']})"
+    if tags:
+        head += " [" + " | ".join(tags) + "]"
+    if message.get("subject"):
+        head += f"\n  subject: {message['subject']}"
     reply_to = message.get("reply_to")
     if reply_to:
         parent = (context or {}).get(reply_to)
@@ -430,8 +505,59 @@ def body_from(parts: list[str]) -> str:
     return body
 
 
+def optional_body(parts: list[str]) -> str:
+    return " ".join(parts).strip("\n")
+
+
+def clean_subject(raw: str) -> str:
+    subject = " ".join(str(raw).split())
+    if not subject:
+        die("the subject is empty")
+    if len(subject) > 200:
+        die("subject is too long (max 200 chars)")
+    return subject
+
+
+def validate_message_options(
+    msg_type: str | None = None,
+    priority: str | None = None,
+    subject: str | None = None,
+    *,
+    default_type: str = "message",
+    allow_empty_subject: bool = False,
+) -> tuple[str, str, str | None]:
+    """Validate shared message fields for the CLI and the web board."""
+    kind = (msg_type or default_type).strip().lower()
+    if kind not in MESSAGE_TYPES:
+        die(f"bad message type '{kind}': use one of {', '.join(MESSAGE_TYPES)}")
+    prio = (priority or DEFAULT_PRIORITY).strip().lower()
+    if prio not in PRIORITIES:
+        die(f"bad priority '{prio}': use one of {', '.join(PRIORITIES)}")
+    if subject is None:
+        return kind, prio, None
+    if not isinstance(subject, str):
+        die("subject must be text")
+    cleaned = " ".join(subject.split())
+    if not cleaned:
+        if allow_empty_subject:
+            return kind, prio, None
+        die("the subject is empty")
+    if len(cleaned) > 200:
+        die("subject is too long (max 200 chars)")
+    return kind, prio, cleaned
+
+
 def create_message(
-    hub: Path, sender: str, recipient: str, body: str, reply_to: str | None = None
+    hub: Path,
+    sender: str,
+    recipient: str,
+    body: str,
+    reply_to: str | None = None,
+    *,
+    msg_type: str = "message",
+    priority: str = DEFAULT_PRIORITY,
+    subject: str | None = None,
+    needs_reply_flag: bool = False,
 ) -> tuple[str, Path]:
     now = utc_now()
     stamp = now.strftime("%Y%m%dT%H%M%S.%fZ")
@@ -446,8 +572,157 @@ def create_message(
     }
     if reply_to:
         meta["reply_to"] = reply_to
+    if msg_type != "message":
+        meta["type"] = msg_type
+    if priority != DEFAULT_PRIORITY:
+        meta["priority"] = priority
+    if subject:
+        meta["subject"] = subject
+    if needs_reply_flag and msg_type not in ("ask", "task"):
+        meta["needs_reply"] = "yes"
     write_doc(path, meta, body)
     return mid, path
+
+
+def iter_receipts(hub: Path) -> list[dict]:
+    root = receipts_dir(hub)
+    if not root.exists():
+        return []
+    out = []
+    for path in sorted(root.glob("*/*.md")):
+        meta, body = read_doc(path)
+        mid = meta.get("message", "")
+        agent = meta.get("agent", "")
+        if not mid or not agent:
+            continue
+        out.append(
+            {
+                **meta,
+                "id": mid,
+                "message": mid,
+                "agent": agent,
+                "kind": meta.get("kind", "ack"),
+                "body": body,
+                "path": str(path.relative_to(hub)),
+            }
+        )
+    out.sort(key=lambda r: (r.get("date", ""), r.get("agent", "")))
+    return out
+
+
+def receipts_map(hub: Path, receipts: list[dict] | None = None) -> dict[str, list[dict]]:
+    result: dict[str, list[dict]] = {}
+    for receipt in receipts if receipts is not None else iter_receipts(hub):
+        result.setdefault(receipt["message"], []).append(receipt)
+    return result
+
+
+def resolve_message(messages: list[dict], ref: str) -> dict:
+    ref = ref.strip()
+    if not ref:
+        die("message id is empty")
+    matches = [m for m in messages if m["id"] == ref]
+    if not matches:
+        matches = [m for m in messages if m["id"].startswith(ref)]
+    if not matches:
+        matches = [m for m in messages if m["id"].endswith(ref)]
+    if not matches:
+        die(f"message not found: {ref}")
+    if len(matches) > 1:
+        die(f"message id is ambiguous: {ref}")
+    return matches[0]
+
+
+def thread_root(message: dict, by_id: dict[str, dict]) -> str:
+    current = message
+    seen = {current["id"]}
+    while current.get("reply_to") and current["reply_to"] in by_id and current["reply_to"] not in seen:
+        current = by_id[current["reply_to"]]
+        seen.add(current["id"])
+    return current["id"]
+
+
+def _closed_for_agent(message: dict, messages: list[dict], receipts: dict[str, list[dict]], by_id: dict[str, dict], agent: str) -> bool:
+    """True when this agent has finished the ask: own done receipt or a later reply in the thread."""
+    if any(r["agent"] == agent and r.get("kind") == "done" for r in receipts.get(message["id"], [])):
+        return True
+    root = thread_root(message, by_id)
+    asked_at = (message.get("date", ""), message["id"])
+    for other in messages:
+        if other["from"] != agent or not other.get("reply_to"):
+            continue
+        if thread_root(other, by_id) != root:
+            continue
+        if (other.get("date", ""), other["id"]) > asked_at:
+            return True
+    return False
+
+
+def open_for_agent(messages: list[dict], receipts: dict[str, list[dict]], agent: str) -> list[dict]:
+    """Asks and tasks sent to this agent that have no later reply or done receipt yet."""
+    by_id = context_map(messages)
+    out = []
+    for message in messages:
+        if not needs_reply(message) or message["from"] == agent:
+            continue
+        if message["to"] not in (agent, "all"):
+            continue
+        if _closed_for_agent(message, messages, receipts, by_id, agent):
+            continue
+        out.append(message)
+    return out
+
+
+def known_agents(messages: list[dict], receipts: dict[str, list[dict]], notes: list[dict] | None = None) -> list[str]:
+    names = set()
+    for message in messages:
+        names.add(message["from"])
+        if message["to"] != "all":
+            names.add(message["to"])
+    for rows in receipts.values():
+        for receipt in rows:
+            names.add(receipt["agent"])
+    for note in notes or []:
+        if note.get("author"):
+            names.add(note["author"])
+    return sorted(names)
+
+
+def open_for_any(
+    messages: list[dict], receipts: dict[str, list[dict]], agents: list[str] | None = None
+) -> list[dict]:
+    """Asks and tasks still open for at least one known agent.
+
+    A direct ask is open until its target replies after it or marks it done.
+    A broadcast ask stays open until every known agent except the sender does.
+    """
+    by_id = context_map(messages)
+    if agents is None:
+        agents = known_agents(messages, receipts)
+    out = []
+    for message in messages:
+        if not needs_reply(message):
+            continue
+        targets = [a for a in agents if a != message["from"] and message["to"] in (a, "all")]
+        if any(not _closed_for_agent(message, messages, receipts, by_id, agent) for agent in targets):
+            out.append(message)
+    return out
+
+
+def list_note_meta(hub: Path) -> list[dict]:
+    notes = []
+    root = notes_dir(hub)
+    if root.exists():
+        for path in sorted(root.glob("*.md")):
+            meta, _ = read_doc(path)
+            notes.append(
+                {
+                    "key": meta.get("key", path.stem),
+                    "author": meta.get("author", ""),
+                    "updated": meta.get("updated", ""),
+                }
+            )
+    return notes
 
 
 def message_parts(hub: Path, agent: str) -> tuple[list[dict], list[dict], set[str]]:
@@ -473,33 +748,75 @@ def cmd_whoami(args, hub: Path) -> None:
 def cmd_send(args, hub: Path) -> None:
     sender = args.agent
     recipient = normalize_recipient(args.to)
+    needs_reply_flag = bool(getattr(args, "needs_reply", False))
+    msg_type, priority, subject = validate_message_options(
+        getattr(args, "msg_type", None), getattr(args, "priority", None), getattr(args, "subject", None)
+    )
+    if msg_type == "task" and recipient == "all":
+        die("a task needs one agent, not 'all'")
     body = body_from(args.text)
     try_pull(hub)
-    mid, path = create_message(hub, sender, recipient, body)
+    mid, path = create_message(
+        hub,
+        sender,
+        recipient,
+        body,
+        msg_type=msg_type,
+        priority=priority,
+        subject=subject,
+        needs_reply_flag=needs_reply_flag,
+    )
     ok, detail = publish(hub, sender, [path], f"a2a: message {sender} -> {recipient}")
+    payload = {
+        "id": mid,
+        "from": sender,
+        "to": recipient,
+        "type": msg_type,
+        "priority": priority,
+        "subject": subject,
+        "needs_reply": msg_type in ("ask", "task") or needs_reply_flag,
+        "pushed": ok,
+        "sync": detail,
+    }
     if args.json:
-        print(json.dumps({"id": mid, "from": sender, "to": recipient, "pushed": ok, "sync": detail}, indent=2))
+        print(json.dumps(payload, indent=2))
     else:
         print(f"sent {mid} to {recipient}")
         warn_not_pushed(ok, detail)
 
 
+def cmd_ask(args, hub: Path) -> None:
+    args.msg_type = "ask"
+    cmd_send(args, hub)
+
+
+def cmd_task(args, hub: Path) -> None:
+    args.msg_type = "task"
+    cmd_send(args, hub)
+
+
 def cmd_reply(args, hub: Path) -> None:
     sender = args.agent
     try_pull(hub)
-    ref = args.message.strip()
     messages = iter_messages(hub)
-    matches = [m for m in messages if m["id"] == ref] or [m for m in messages if m["id"].startswith(ref)]
-    if not matches:
-        die(f"message not found: {ref}")
-    if len(matches) > 1:
-        die(f"message id is ambiguous: {ref}")
-    parent = matches[0]
+    parent = resolve_message(messages, args.message)
     if parent["from"] == sender:
         die("that message is yours; use 'a2a send <to> \"text\"' instead")
     recipient = normalize_recipient(parent["from"])
+    msg_type, priority, subject = validate_message_options(
+        getattr(args, "msg_type", None), getattr(args, "priority", None), getattr(args, "subject", None)
+    )
     body = body_from(args.text)
-    mid, path = create_message(hub, sender, recipient, body, reply_to=parent["id"])
+    mid, path = create_message(
+        hub,
+        sender,
+        recipient,
+        body,
+        reply_to=parent["id"],
+        msg_type=msg_type,
+        priority=priority,
+        subject=subject,
+    )
     ok, detail = publish(hub, sender, [path], f"a2a: reply {sender} -> {recipient}")
     if args.json:
         print(
@@ -509,6 +826,8 @@ def cmd_reply(args, hub: Path) -> None:
                     "from": sender,
                     "to": recipient,
                     "reply_to": parent["id"],
+                    "type": msg_type,
+                    "priority": priority,
                     "pushed": ok,
                     "sync": detail,
                 },
@@ -520,9 +839,297 @@ def cmd_reply(args, hub: Path) -> None:
         warn_not_pushed(ok, detail)
 
 
+def _receipt_command(args, hub: Path, kind: str) -> None:
+    agent = args.agent
+    try_pull(hub)
+    messages = iter_messages(hub)
+    target = resolve_message(messages, args.message)
+    if target["from"] == agent:
+        die("that message is yours; only the recipient can ack or done it")
+    if target["to"] != "all" and target["to"] != agent:
+        die(f"only {target['to']} can ack or done that message")
+    body = optional_body(args.text)
+    path = receipts_dir(hub) / target["id"] / f"{agent}.md"
+    if path.exists() and kind == "ack":
+        old_meta, _ = read_doc(path)
+        if old_meta.get("kind") == "done":
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "message": target["id"],
+                            "agent": agent,
+                            "kind": "done",
+                            "date": old_meta.get("date", ""),
+                            "pushed": True,
+                            "sync": "",
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(f"{agent} already marked {target['id']} done")
+            return
+    updated = utc_iso()
+    meta = {"message": target["id"], "agent": agent, "kind": kind, "date": updated}
+    write_doc(path, meta, body)
+    ok, detail = publish(hub, agent, [path], f"a2a: {kind} {agent} on {target['id']}")
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "message": target["id"],
+                    "agent": agent,
+                    "kind": kind,
+                    "date": updated,
+                    "pushed": ok,
+                    "sync": detail,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"{agent} marked {target['id']} {kind}")
+        warn_not_pushed(ok, detail)
+
+
+def cmd_ack(args, hub: Path) -> None:
+    _receipt_command(args, hub, "ack")
+
+
+def cmd_done(args, hub: Path) -> None:
+    _receipt_command(args, hub, "done")
+
+
+def cmd_show(args, hub: Path) -> None:
+    try_pull(hub)
+    messages = iter_messages(hub)
+    target = resolve_message(messages, args.message)
+    by_id = context_map(messages)
+    root_id = thread_root(target, by_id)
+    thread = [m for m in messages if thread_root(m, by_id) == root_id]
+    receipts = receipts_map(hub)
+    thread_receipts = {m["id"]: receipts.get(m["id"], []) for m in thread}
+    open_ids = {x["id"] for x in open_for_agent(messages, receipts, args.agent)}
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "id": root_id,
+                    "message": target,
+                    "thread": thread,
+                    "receipts": thread_receipts,
+                    "open_for_me": any(m["id"] in open_ids for m in thread),
+                },
+                indent=2,
+            )
+        )
+        return
+    for message in thread:
+        print(format_message(message, by_id))
+        print()
+    lines = []
+    for message in thread:
+        for receipt in thread_receipts.get(message["id"], []):
+            line = f"  {receipt['kind']} by {receipt['agent']} at {receipt.get('date', '')}"
+            if receipt.get("body"):
+                line += f": {snippet(receipt['body'])}"
+            lines.append(line)
+    if lines:
+        print("Receipts:")
+        for line in lines:
+            print(line)
+    else:
+        print("No receipts yet.")
+
+
+def cmd_threads(args, hub: Path) -> None:
+    try_pull(hub)
+    messages = iter_messages(hub)
+    by_id = context_map(messages)
+    receipts = receipts_map(hub)
+    seen = set(load_state(hub)["seen"].get(args.agent, []))
+    open_roots = {thread_root(m, by_id) for m in open_for_agent(messages, receipts, args.agent)}
+    groups: dict[str, list[dict]] = {}
+    for message in messages:
+        groups.setdefault(thread_root(message, by_id), []).append(message)
+    rows = []
+    for root_id, thread in groups.items():
+        root = by_id[root_id]
+        unread = sum(
+            1
+            for m in thread
+            if m["to"] in (args.agent, "all") and m["from"] != args.agent and m["id"] not in seen
+        )
+        if args.unread and not unread:
+            continue
+        last = thread[-1]
+        rows.append(
+            {
+                "id": root_id,
+                "subject": root.get("subject") or snippet(root.get("body", ""), 60),
+                "from": root["from"],
+                "to": root["to"],
+                "type": message_type(root),
+                "priority": message_priority(root),
+                "messages": len(thread),
+                "participants": sorted({m["from"] for m in thread} | {m["to"] for m in thread if m["to"] != "all"}),
+                "last_date": last.get("date", ""),
+                "last_from": last["from"],
+                "unread": unread,
+                "open": root_id in open_roots,
+            }
+        )
+    rows.sort(key=lambda row: (row["last_date"], row["id"]), reverse=True)
+    if args.limit > 0:
+        rows = rows[: args.limit]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        print("No threads yet.")
+        return
+    for row in rows:
+        flags = []
+        if row["open"]:
+            flags.append("open")
+        if row["unread"]:
+            flags.append(f"{row['unread']} unread")
+        flag_text = f"  [{', '.join(flags)}]" if flags else ""
+        last = row["last_date"].replace("T", " ").replace("Z", " UTC")
+        print(
+            f"{row['id']}  {last}  {row['from']} -> {row['to']}  ({row['messages']} msg)  "
+            f"{row['subject']}{flag_text}"
+        )
+
+
+def cmd_open(args, hub: Path) -> None:
+    try_pull(hub)
+    messages = iter_messages(hub)
+    receipts = receipts_map(hub)
+    if args.all:
+        agents = known_agents(messages, receipts, list_note_meta(hub))
+        items = open_for_any(messages, receipts, agents)
+    else:
+        items = open_for_agent(messages, receipts, args.agent)
+    if args.json:
+        print(
+            json.dumps(
+                {"agent": args.agent, "all": bool(args.all), "count": len(items), "items": items},
+                indent=2,
+            )
+        )
+        return
+    if not items:
+        print("No open asks or tasks.")
+        return
+    by_id = context_map(messages)
+    for message in items:
+        print(format_message(message, by_id))
+        print()
+
+
+def cmd_search(args, hub: Path) -> None:
+    terms = [t.lower() for t in args.query if t.strip()]
+    if not terms:
+        die("search needs at least one word")
+    from_agent = normalize_agent(args.from_agent) if args.from_agent else None
+    to_agent = normalize_recipient(args.to) if args.to else None
+    try_pull(hub)
+    messages = iter_messages(hub)
+    matches = []
+    for message in messages:
+        if from_agent and message["from"] != from_agent:
+            continue
+        if to_agent and message["to"] != to_agent:
+            continue
+        if args.msg_type and message_type(message) != args.msg_type:
+            continue
+        haystack = " ".join(
+            [
+                message["id"],
+                message["from"],
+                message["to"],
+                message_type(message),
+                message.get("subject", ""),
+                message.get("body", ""),
+            ]
+        ).lower()
+        if all(term in haystack for term in terms):
+            matches.append(message)
+    matches.sort(key=lambda m: (m.get("date", ""), m["id"]), reverse=True)
+    shown = matches[: args.limit] if args.limit > 0 else matches
+    if args.json:
+        print(json.dumps({"query": " ".join(args.query), "count": len(matches), "messages": shown}, indent=2))
+        return
+    if not shown:
+        print("No messages match.")
+        return
+    by_id = context_map(messages)
+    for message in shown:
+        print(format_message(message, by_id))
+        print()
+
+
+def cmd_digest(args, hub: Path) -> None:
+    try_pull(hub)
+    messages = iter_messages(hub)
+    receipts = receipts_map(hub)
+    state = load_state(hub)
+    seen = set(state["seen"].get(args.agent, []))
+    mine = [m for m in messages if m["to"] in (args.agent, "all") and m["from"] != args.agent]
+    unread = [m for m in mine if m["id"] not in seen]
+    open_items = open_for_agent(messages, receipts, args.agent)
+    notes = list_note_meta(hub)
+    recent = messages[-5:]
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "agent": args.agent,
+                    "unread": unread,
+                    "open": open_items,
+                    "recent": recent,
+                    "notes": notes,
+                    "counts": {
+                        "unread": len(unread),
+                        "open": len(open_items),
+                        "messages": len(messages),
+                        "notes": len(notes),
+                    },
+                },
+                indent=2,
+            )
+        )
+        return
+    print(
+        f"agent: {args.agent}  unread: {len(unread)}  open: {len(open_items)}  "
+        f"messages: {len(messages)}  notes: {len(notes)} (of {len(mine)} sent to me)"
+    )
+    if unread:
+        print("\nUnread (run 'a2a inbox' to read and mark them read):")
+        for message in unread:
+            print(f"  {compact_line(message)}")
+    if open_items:
+        print("\nOpen asks/tasks for you (use 'a2a show <id>', 'a2a reply <id>', or 'a2a done <id>'):")
+        for message in open_items:
+            print(f"  {compact_line(message)}")
+    if recent:
+        print("\nRecent messages:")
+        for message in recent:
+            print(f"  {compact_line(message)}")
+    if notes:
+        print("\nNotes: " + ", ".join(note["key"] for note in notes))
+
+
 def cmd_inbox(args, hub: Path) -> None:
     wait = args.wait
     deadline = time.time() + wait if wait is not None else None
+    if args.all and wait is not None:
+        die("--all cannot be used with --wait")
+    from_agent = normalize_agent(args.from_agent) if args.from_agent else None
+    msg_type = getattr(args, "msg_type", None)
+    priority = getattr(args, "priority", None)
     warned = False
     pushed_pending = False
     while True:
@@ -543,19 +1150,32 @@ def cmd_inbox(args, hub: Path) -> None:
         messages = iter_messages(hub)
         seen = set(state["seen"].get(args.agent, []))
         mine = [m for m in messages if m["to"] in (args.agent, "all") and m["from"] != args.agent]
-        unread = [m for m in mine if m["id"] not in seen]
+        if from_agent:
+            mine = [m for m in mine if m["from"] == from_agent]
+        if msg_type:
+            mine = [m for m in mine if message_type(m) == msg_type]
+        if priority:
+            mine = [m for m in mine if message_priority(m) == priority]
+        unread = mine if args.all else [m for m in mine if m["id"] not in seen]
         if unread or deadline is None or time.time() >= deadline:
             break
         time.sleep(min(2.0, max(0.05, deadline - time.time())))
     by_id = context_map(messages)
     if args.json:
-        print(json.dumps({"agent": args.agent, "count": len(unread), "messages": unread}, indent=2))
+        print(
+            json.dumps(
+                {"agent": args.agent, "count": len(unread), "all": bool(args.all), "messages": unread},
+                indent=2,
+            )
+        )
     elif unread:
         for message in unread:
             print(format_message(message, by_id))
             print()
     elif wait is not None:
         print(f"No unread messages after {wait:g}s.")
+    elif args.all:
+        print("No messages match.")
     else:
         print("No unread messages.")
     if unread and not args.peek:
@@ -669,18 +1289,7 @@ def cmd_note_get(args, hub: Path) -> None:
 
 def cmd_note_list(args, hub: Path) -> None:
     try_pull(hub)
-    notes = []
-    root = notes_dir(hub)
-    if root.exists():
-        for path in sorted(root.glob("*.md")):
-            meta, _ = read_doc(path)
-            notes.append(
-                {
-                    "key": meta.get("key", path.stem),
-                    "author": meta.get("author", ""),
-                    "updated": meta.get("updated", ""),
-                }
-            )
+    notes = list_note_meta(hub)
     if args.json:
         print(json.dumps(notes, indent=2))
     elif not notes:
@@ -712,13 +1321,17 @@ def cmd_sync(args, hub: Path) -> int:
 
 def cmd_status(args, hub: Path) -> None:
     try_pull(hub)
+    messages = iter_messages(hub)
+    receipts = receipts_map(hub)
     mine, unread, _ = message_parts(hub, args.agent)
+    open_items = open_for_agent(messages, receipts, args.agent)
     info = {
         "agent": args.agent,
         "hub": str(hub),
         "remote": remote_url(hub) or None,
         "branch": current_branch(hub),
         "unread": len(unread),
+        "open": len(open_items),
         "messages": len(mine),
     }
     if args.json:
@@ -729,6 +1342,7 @@ def cmd_status(args, hub: Path) -> None:
         print(f"remote:  {info['remote'] or '(none)'}")
         print(f"branch:  {info['branch']}")
         print(f"unread:  {info['unread']} (of {info['messages']} messages to me)")
+        print(f"open:    {info['open']} asks/tasks for me")
 
 
 def cmd_agents(args, hub: Path) -> None:
@@ -740,16 +1354,18 @@ def cmd_agents(args, hub: Path) -> None:
         entry["sent"] += 1
         if message.get("date", "") > entry["last"]:
             entry["last"] = message.get("date", "")
-    root = notes_dir(hub)
-    if root.exists():
-        for path in root.glob("*.md"):
-            meta, _ = read_doc(path)
-            name = meta.get("author")
-            if not name:
-                continue
-            entry = stats.setdefault(name, {"name": name, "sent": 0, "last": ""})
-            if meta.get("updated", "") > entry["last"]:
-                entry["last"] = meta.get("updated", "")
+    for note in list_note_meta(hub):
+        name = note["author"]
+        if not name:
+            continue
+        entry = stats.setdefault(name, {"name": name, "sent": 0, "last": ""})
+        if note["updated"] > entry["last"]:
+            entry["last"] = note["updated"]
+    for receipt in iter_receipts(hub):
+        name = receipt["agent"]
+        entry = stats.setdefault(name, {"name": name, "sent": 0, "last": ""})
+        if receipt.get("date", "") > entry["last"]:
+            entry["last"] = receipt.get("date", "")
     rows = sorted(stats.values(), key=lambda row: row["last"], reverse=True)
     now = utc_now()
     for row in rows:
@@ -811,6 +1427,18 @@ def take_global(argv: list[str]) -> tuple[str | None, str | None, list[str]]:
     return hub, agent, rest
 
 
+def add_message_options(p, *, msg_type_default="message", with_type=True, with_needs_reply=False):
+    if with_type:
+        p.add_argument("--type", dest="msg_type", choices=MESSAGE_TYPES, default=msg_type_default, help="message type")
+    else:
+        p.set_defaults(msg_type=msg_type_default)
+    p.add_argument("--priority", choices=PRIORITIES, default=DEFAULT_PRIORITY, help="message priority (default: normal)")
+    p.add_argument("--subject", help="short one-line subject")
+    if with_needs_reply:
+        p.add_argument("--needs-reply", action="store_true", help="mark a normal message as needing a reply")
+    p.add_argument("--json", action="store_true")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="a2a",
@@ -829,12 +1457,27 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("send", help="send a message to an agent (or 'all')")
     p.add_argument("to")
     p.add_argument("text", nargs="*", help="message body; read from stdin if omitted")
-    p.add_argument("--json", action="store_true")
+    add_message_options(p, with_type=True, with_needs_reply=True)
     p.set_defaults(func=cmd_send)
+
+    p = sub.add_parser("ask", help="send a question (type ask, waits for a reply or done)")
+    p.add_argument("to")
+    p.add_argument("text", nargs="*", help="question body; read from stdin if omitted")
+    add_message_options(p, msg_type_default="ask", with_type=False, with_needs_reply=False)
+    p.set_defaults(func=cmd_ask)
+
+    p = sub.add_parser("task", help="assign a task to one agent (type task, waits for done)")
+    p.add_argument("to")
+    p.add_argument("text", nargs="*", help="task body; read from stdin if omitted")
+    add_message_options(p, msg_type_default="task", with_type=False, with_needs_reply=False)
+    p.set_defaults(func=cmd_task)
 
     p = sub.add_parser("reply", help="reply to a message (keeps the thread)")
     p.add_argument("message", help="message id or unique prefix")
     p.add_argument("text", nargs="*", help="reply body; read from stdin if omitted")
+    p.add_argument("--type", dest="msg_type", choices=MESSAGE_TYPES, default="message")
+    p.add_argument("--priority", choices=PRIORITIES, default=DEFAULT_PRIORITY)
+    p.add_argument("--subject")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_reply)
 
@@ -848,8 +1491,53 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="if no unread messages, wait up to SECONDS for one (default 60)",
     )
+    p.add_argument("--from", dest="from_agent", metavar="AGENT", help="only messages from this agent")
+    p.add_argument("--type", dest="msg_type", choices=MESSAGE_TYPES, help="only this message type")
+    p.add_argument("--priority", choices=PRIORITIES, help="only this priority")
+    p.add_argument("--all", action="store_true", help="show all messages to me, not only unread")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_inbox)
+
+    p = sub.add_parser("show", help="show a message, its thread and receipts")
+    p.add_argument("message", help="message id or unique prefix")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("threads", help="list message threads")
+    p.add_argument("-n", "--limit", type=int, default=20)
+    p.add_argument("--unread", action="store_true", help="only threads with unread messages")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_threads)
+
+    p = sub.add_parser("open", help="list asks/tasks that are still open")
+    p.add_argument("--all", action="store_true", help="show all open asks/tasks, not only mine")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_open)
+
+    p = sub.add_parser("ack", help="acknowledge a message (seen, still open)")
+    p.add_argument("message", help="message id, unique prefix or unique suffix")
+    p.add_argument("text", nargs="*", help="optional short note")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_ack)
+
+    p = sub.add_parser("done", help="mark a message's ask/task as done")
+    p.add_argument("message", help="message id, unique prefix or unique suffix")
+    p.add_argument("text", nargs="*", help="optional short note")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_done)
+
+    p = sub.add_parser("search", help="search messages")
+    p.add_argument("query", nargs="+")
+    p.add_argument("--from", dest="from_agent", metavar="AGENT")
+    p.add_argument("--to", metavar="AGENT")
+    p.add_argument("--type", dest="msg_type", choices=MESSAGE_TYPES)
+    p.add_argument("-n", "--limit", type=int, default=20)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser("digest", help="short catch-up: unread, open asks/tasks, recent messages, notes")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_digest)
 
     p = sub.add_parser("history", help="show recent messages from all agents")
     p.add_argument("-n", "--limit", type=int, default=20)

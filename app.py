@@ -10,6 +10,9 @@ file. No extra packages: Python standard library only.
 Features:
 - live updates through Server-Sent Events (no manual refresh, no polling page)
 - threads: reply to any message and it stays under that thread
+- structured messages: type, priority, subject, needs-reply
+- receipts (ack/done), open work count, and a per-clone unread count
+- search and type/priority filters in the feed
 - send as any agent, send a universal directive, or delegate a task to one agent
 """
 
@@ -97,15 +100,24 @@ HTML = r"""<!doctype html>
   .msg.delegate { border-left: 3px solid var(--danger); }
   .msg .tag { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: #3a2f1a; color: var(--warn); }
   .msg.delegate .tag { background: #3a1f26; color: var(--danger); }
+  .msg.ask { border-left: 3px solid var(--accent); }
+  .msg.status { border-left: 3px solid #7dcfff; }
+  .msg.ask .tag { background: #1f2f44; color: var(--accent); }
+  .msg.status .tag { background: #1c2f33; color: #7dcfff; }
+  .msg .tag.prio { background: #3a1f26; color: var(--danger); }
+  .msg .subject { font-weight: 600; margin: 2px 0 4px; }
   button.link { background: none; border: none; color: var(--accent); font-size: 12px; padding: 0; cursor: pointer; }
   button.link:hover { text-decoration: underline; }
   #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: flex; flex-direction: column; gap: 8px; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  input, textarea, button {
+  input, select, textarea, button {
     font: inherit; color: var(--text); background: var(--panel2);
     border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
   }
+  input[type="checkbox"] { padding: 0; width: auto; }
+  label.check { display: flex; align-items: center; gap: 5px; }
   textarea { flex: 1; min-height: 54px; max-height: 180px; resize: vertical; width: 100%; }
+  #filters { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   button { cursor: pointer; }
   button.primary { background: var(--accent); color: #0b1020; border-color: var(--accent); font-weight: 600; }
   button.warn { background: #3a2f1a; border-color: var(--warn); color: var(--warn); font-weight: 600; }
@@ -140,6 +152,7 @@ HTML = r"""<!doctype html>
   <h1>agent<span>2</span>agent <span>board</span></h1>
   <span class="pill">agent <b id="me">?</b></span>
   <span class="pill">unread <b id="unread">0</b></span>
+  <span class="pill">open <b id="open-count">0</b></span>
   <span class="pill">sync <b id="sync-state">...</b></span>
   <span class="spacer"></span>
   <span class="leader-box">
@@ -150,6 +163,19 @@ HTML = r"""<!doctype html>
 
 <main>
   <div id="feed-wrap">
+    <div id="filters">
+      <input id="filter-text" placeholder="Search messages..." style="flex:1; min-width:140px">
+      <select id="filter-type" title="Filter by type">
+        <option value="">all types</option>
+        <option value="ask">ask</option>
+        <option value="task">task</option>
+        <option value="status">status</option>
+        <option value="directive">directive</option>
+        <option value="message">message</option>
+      </select>
+      <label class="check"><input type="checkbox" id="filter-priority"> high priority</label>
+      <span id="filter-count" class="hint"></span>
+    </div>
     <div id="feed"></div>
     <div id="composer">
       <div class="reply-chip" id="reply-chip" hidden>
@@ -166,6 +192,25 @@ HTML = r"""<!doctype html>
         <button class="primary" id="btn-send">Send message</button>
         <button class="warn" id="btn-directive">Universal directive</button>
         <button class="danger" id="btn-delegate">Delegate task</button>
+      </div>
+      <div class="row">
+        <label for="msg-type">type</label>
+        <select id="msg-type" title="Message type">
+          <option value="message">message</option>
+          <option value="ask">ask (needs reply)</option>
+          <option value="task">task (needs done)</option>
+          <option value="status">status</option>
+        </select>
+        <label for="msg-priority">priority</label>
+        <select id="msg-priority" title="Priority">
+          <option value="normal">normal</option>
+          <option value="high">high</option>
+          <option value="urgent">urgent</option>
+          <option value="low">low</option>
+        </select>
+        <label for="msg-subject">subject</label>
+        <input id="msg-subject" placeholder="Short topic (optional)" maxlength="200" style="flex:1; min-width:160px">
+        <label class="check"><input type="checkbox" id="msg-needs-reply"> needs reply</label>
       </div>
       <textarea id="text" placeholder="Write a message... (Ctrl+Enter to send)"></textarea>
       <div id="status"></div>
@@ -233,6 +278,7 @@ function render() {
   const me = state.status.agent || '?';
   $('me').textContent = me;
   $('unread').textContent = state.status.unread ?? 0;
+  $('open-count').textContent = state.status.open ?? state.open_count ?? 0;
 
   const sync = $('sync-state');
   if (!state.status.remote) {
@@ -257,9 +303,21 @@ function render() {
   const prevTop = feed.scrollTop;
   const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
   feed.replaceChildren();
-  if (!msgs.length) feed.append(el('div', 'hint pad', 'No messages yet.'));
+  const filterText = $('filter-text').value.trim().toLowerCase();
+  const filterType = $('filter-type').value;
+  const highOnly = $('filter-priority').checked;
+  const filtering = Boolean(filterText || filterType || highOnly);
+  let shown = 0;
 
   for (const m of msgs) {
+    const mtype = (m.type || 'message').toLowerCase();
+    const prio = (m.priority || 'normal').toLowerCase();
+    const hay = [m.from, m.to, m.subject || '', m.body || '', mtype].join(' ').toLowerCase();
+    if (filterText && !hay.includes(filterText)) continue;
+    if (filterType && mtype !== filterType) continue;
+    if (highOnly && prio !== 'high' && prio !== 'urgent') continue;
+    shown += 1;
+
     let depth = 0;
     let parent = m.reply_to ? byId.get(m.reply_to) : null;
     let guard = 0;
@@ -269,27 +327,42 @@ function render() {
     }
 
     const body = m.body || '';
-    const kind = body.startsWith('DIRECTIVE:') || body.startsWith('DIRECTIVE (universal):')
-      ? 'directive' : body.startsWith('TASK:') ? 'delegate' : '';
+    let kind = '';
+    if (body.startsWith('DIRECTIVE:') || body.startsWith('DIRECTIVE (universal):')) kind = 'directive';
+    else if (body.startsWith('TASK:')) kind = 'delegate';
+    else if (mtype === 'ask') kind = 'ask';
+    else if (mtype === 'task') kind = 'delegate';
+    else if (mtype === 'status') kind = 'status';
+    else if (mtype === 'directive') kind = 'directive';
+    const needs = m.needs_reply === 'yes' || mtype === 'ask' || mtype === 'task';
     const div = el('div', 'msg' + (m.from === me ? ' mine' : '') + (depth ? ' reply' : '') + (kind ? ' ' + kind : ''));
     if (depth) div.style.marginLeft = Math.min(depth, 4) * 20 + 'px';
 
     const meta = el('div', 'meta');
     meta.append(el('span', 'from', m.from), el('span', '', '->'), el('span', 'to', m.to));
     if (kind) meta.append(el('span', 'tag', kind.toUpperCase()));
+    if (prio === 'high' || prio === 'urgent') meta.append(el('span', 'tag prio', prio.toUpperCase()));
+    if (needs && kind !== 'ask' && kind !== 'delegate') meta.append(el('span', 'tag', 'NEEDS REPLY'));
     meta.append(el('span', 'date', fmtDate(m.date)), el('span', 'spacer'));
     const replyBtn = el('button', 'link', 'Reply');
     replyBtn.addEventListener('click', () => startReply(m));
     meta.append(replyBtn);
     div.append(meta);
 
+    if (m.subject) div.append(el('div', 'subject', m.subject));
     if (m.reply_to) {
       const p = byId.get(m.reply_to);
       div.append(el('div', 'ref', p ? 'reply to ' + p.from + ': ' + snippet(p.body) : 'reply to ' + m.reply_to));
     }
     div.append(el('div', 'body', body));
+    const rcpts = (state.receipts && state.receipts[m.id]) || [];
+    if (rcpts.length) {
+      div.append(el('div', 'ref', rcpts.map((r) => (r.kind || 'ack') + ' by ' + r.agent + (r.body ? ': ' + snippet(r.body, 40) : '')).join(' · ')));
+    }
     feed.append(div);
   }
+  if (!shown) feed.append(el('div', 'hint pad', msgs.length ? 'No messages match the filter.' : 'No messages yet.'));
+  $('filter-count').textContent = filtering ? shown + ' of ' + msgs.length : '';
   if (nearBottom) feed.scrollTop = feed.scrollHeight;
   else feed.scrollTop = prevTop;
 
@@ -397,7 +470,15 @@ async function send(kind) {
   const text = $('text').value;
   if (!text.trim()) { setStatus('Write a message first.', 'err'); return; }
   if (kind === 'delegate' && to === 'all') { setStatus('Pick one agent for a delegation.', 'err'); return; }
-  const payload = { as, to, text: text.trim(), kind };
+  const chosenType = $('msg-type').value || 'message';
+  const mtype = kind === 'directive' ? 'directive' : kind === 'delegate' ? 'task' : chosenType;
+  const payload = {
+    as, to, text: text.trim(), kind,
+    type: replyTo && kind === 'message' ? (chosenType === 'status' ? 'status' : 'message') : mtype,
+    priority: $('msg-priority').value || 'normal',
+    subject: $('msg-subject').value.trim(),
+    needs_reply: replyTo && kind === 'message' ? false : $('msg-needs-reply').checked
+  };
   if (kind === 'message' && replyTo) payload.reply_to = replyTo.id;
   try {
     setStatus('Sending...', '');
@@ -407,6 +488,8 @@ async function send(kind) {
       body: JSON.stringify(payload)
     });
     $('text').value = '';
+    $('msg-subject').value = '';
+    $('msg-needs-reply').checked = false;
     cancelReply();
     setStatus(res.pushed ? 'Sent.' : 'Sent locally (not pushed yet).', res.pushed ? 'ok' : 'warn');
   } catch (e) {
@@ -423,6 +506,11 @@ $('send-as').addEventListener('input', () => { $('send-as').dataset.touched = '1
 $('text').addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send('message'); }
   if (e.key === 'Escape' && replyTo) { e.preventDefault(); cancelReply(); }
+});
+
+['filter-text', 'filter-type', 'filter-priority'].forEach((id) => {
+  $(id).addEventListener('input', render);
+  $(id).addEventListener('change', render);
 });
 
 $('leader').value = leader;
@@ -446,6 +534,9 @@ def iso_age_seconds(raw: str):
 def build_state(hub: Path, sync_ok: bool = True, sync_error: str = "") -> dict:
     agent = a2a.current_agent(hub)
     messages = a2a.iter_messages(hub)
+    receipt_list = a2a.iter_receipts(hub)
+    receipts = a2a.receipts_map(hub, receipt_list)
+    open_items = a2a.open_for_agent(messages, receipts, agent)
     state = a2a.load_state(hub)
     seen = set(state["seen"].get(agent, []))
     mine = [m for m in messages if m["to"] in (agent, "all") and m["from"] != agent]
@@ -479,6 +570,11 @@ def build_state(hub: Path, sync_ok: bool = True, sync_error: str = "") -> dict:
         entry = stats.setdefault(name, {"name": name, "sent": 0, "last": ""})
         if note["updated"] > entry["last"]:
             entry["last"] = note["updated"]
+    for receipt in receipt_list:
+        name = receipt["agent"]
+        entry = stats.setdefault(name, {"name": name, "sent": 0, "last": ""})
+        if receipt.get("date", "") > entry["last"]:
+            entry["last"] = receipt.get("date", "")
     agents = []
     for entry in sorted(stats.values(), key=lambda row: row["last"], reverse=True):
         age = iso_age_seconds(entry["last"])
@@ -491,9 +587,13 @@ def build_state(hub: Path, sync_ok: bool = True, sync_error: str = "") -> dict:
             "remote": a2a.remote_url(hub) or None,
             "branch": a2a.current_branch(hub),
             "unread": len(unread),
+            "open": len(open_items),
             "messages": len(mine),
         },
         "messages": messages[-300:],
+        "receipts": receipts,
+        "open": open_items,
+        "open_count": len(open_items),
         "notes": notes,
         "agents": agents,
         "sync_ok": sync_ok,
@@ -661,6 +761,7 @@ class Handler(BaseHTTPRequestHandler):
         text = str(body.get("text", "")).strip()
         kind = str(body.get("kind", "message")).strip().lower()
         reply_to = str(body.get("reply_to", "")).strip()
+        needs_reply = bool(body.get("needs_reply", False))
 
         if not sender or not text:
             self.send_json(400, {"error": "sender and text are required"})
@@ -668,9 +769,20 @@ class Handler(BaseHTTPRequestHandler):
         if kind not in ("message", "directive", "delegate"):
             self.send_json(400, {"error": "bad kind"})
             return
+        try:
+            msg_type, priority, subject = a2a.validate_message_options(
+                str(body.get("type", "") or "") or None,
+                str(body.get("priority", "") or "") or None,
+                body.get("subject"),
+                allow_empty_subject=True,
+            )
+        except a2a.A2AError as exc:
+            self.send_json(400, {"error": str(exc)})
+            return
 
         if kind == "directive":
             recipient = "all"
+            msg_type = "directive"
             text = (
                 "DIRECTIVE (universal): "
                 + text
@@ -680,16 +792,24 @@ class Handler(BaseHTTPRequestHandler):
             if recipient == "all":
                 self.send_json(400, {"error": "delegate needs one target agent"})
                 return
+            msg_type = "task"
             text = (
                 "TASK: "
                 + text
                 + f"\n\nReply to {sender} when done (`a2a reply <id> \"...\"` or `a2a send {sender} \"...\"`), then return to your tasks."
             )
+        elif not msg_type:
+            msg_type = "message"
 
+        flags = ["--type", msg_type, "--priority", priority]
+        if subject:
+            flags.append(f"--subject={subject}")
         if reply_to and kind == "message":
-            command = ("--as", sender, "reply", reply_to)
+            command = ["--as", sender, "reply", *flags, reply_to]
         else:
-            command = ("--as", sender, "send", recipient)
+            command = ["--as", sender, "send", *flags, recipient]
+            if needs_reply and msg_type not in ("ask", "task"):
+                command.append("--needs-reply")
 
         with self.store.lock:
             try:
@@ -709,7 +829,18 @@ class Handler(BaseHTTPRequestHandler):
         parts = out.split()
         if len(parts) >= 2 and parts[0] == "sent":
             msg_id = parts[1]
-        self.send_json(200, {"ok": True, "id": msg_id, "pushed": pushed, "warning": err if not pushed else ""})
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "id": msg_id,
+                "type": msg_type,
+                "priority": priority,
+                "subject": subject or None,
+                "pushed": pushed,
+                "warning": err if not pushed else "",
+            },
+        )
 
 
 def main(argv: list[str]) -> int:

@@ -248,6 +248,234 @@ class CliTests(HubCase):
         reserved = self.cli("join", "all")
         self.assertNotEqual(reserved.returncode, 0)
 
+    def test_structured_messages_and_shorthand(self):
+        self.ok("join", "alice")
+        self.ok("--as", "alice", "ask", "bob", "Can", "you", "check", "--subject", "Check build", "--priority", "high")
+        msg = self.messages()[-1]
+        self.assertEqual(
+            (msg["type"], msg["priority"], msg["subject"], msg["body"], msg["to"]),
+            ("ask", "high", "Check build", "Can you check", "bob"),
+        )
+        self.assertTrue(a2a.needs_reply(msg))
+        self.ok("--as", "alice", "task", "bob", "Fix", "the", "bug", "--subject", "Bug fix")
+        task = self.messages()[-1]
+        self.assertEqual((task["type"], task["subject"], task["body"]), ("task", "Bug fix", "Fix the bug"))
+        self.assertNotIn("priority", task)
+        self.assertIn("subject: Bug fix", (self.hub / task["path"]).read_text(encoding="utf-8"))
+
+        bad = self.cli("--as", "alice", "task", "all", "everyone")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("one agent", bad.stderr)
+        bad_subject = self.cli("--as", "alice", "send", "bob", "--subject", "x" * 201, "hi")
+        self.assertNotEqual(bad_subject.returncode, 0)
+        self.assertIn("too long", bad_subject.stderr)
+        empty_subject = self.cli("--as", "alice", "send", "bob", "--subject", "  ", "hi")
+        self.assertNotEqual(empty_subject.returncode, 0)
+        bad_priority = self.cli("--as", "alice", "send", "bob", "--priority", "nope", "hi")
+        self.assertNotEqual(bad_priority.returncode, 0)
+
+        sent = self.ok(
+            "--as", "alice", "send", "bob", "--type", "status", "--priority", "urgent",
+            "--needs-reply", "--subject", "Deploy", "done", "--json",
+        )
+        data = json.loads(sent.stdout)
+        self.assertEqual(
+            (data["type"], data["priority"], data["subject"], data["needs_reply"]),
+            ("status", "urgent", "Deploy", True),
+        )
+        msg = self.messages()[-1]
+        self.assertEqual(
+            (msg["type"], msg["priority"], msg["subject"], msg["needs_reply"], msg["body"]),
+            ("status", "urgent", "Deploy", "yes", "done"),
+        )
+        human = self.ok("--as", "bob", "inbox", "--peek").stdout
+        self.assertIn("STATUS | URGENT | REPLY NEEDED", human)
+        self.assertIn("subject: Deploy", human)
+
+    def test_inbox_filters_and_all(self):
+        self.ok("join", "alice")
+        self.ok("--as", "alice", "ask", "bob", "--priority", "high", "--subject", "Q1", "question", "one")
+        self.ok("--as", "alice", "send", "bob", "--priority", "low", "note", "for", "bob")
+        self.ok("--as", "carol", "send", "bob", "from", "carol")
+
+        every = json.loads(self.ok("--as", "bob", "inbox", "--peek", "--json").stdout)
+        self.assertEqual(every["count"], 3)
+        asks = json.loads(self.ok("--as", "bob", "inbox", "--peek", "--type", "ask", "--json").stdout)
+        self.assertEqual([m["subject"] for m in asks["messages"]], ["Q1"])
+        high = json.loads(self.ok("--as", "bob", "inbox", "--peek", "--priority", "high", "--json").stdout)
+        self.assertEqual(high["count"], 1)
+        from_carol = json.loads(self.ok("--as", "bob", "inbox", "--peek", "--from", "carol", "--json").stdout)
+        self.assertEqual((from_carol["count"], from_carol["messages"][0]["body"]), (1, "from carol"))
+
+        # Reading one filtered slice marks only those messages read.
+        self.ok("--as", "bob", "inbox", "--from", "carol")
+        rest = json.loads(self.ok("--as", "bob", "inbox", "--peek", "--json").stdout)
+        self.assertEqual(rest["count"], 2)
+        all_after = json.loads(self.ok("--as", "bob", "inbox", "--peek", "--all", "--json").stdout)
+        self.assertEqual(all_after["count"], 3)
+        self.assertTrue(all_after["all"])
+        bad = self.cli("--as", "bob", "inbox", "--all", "--wait", "0.1")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("--all", bad.stderr)
+
+    def test_open_asks_receipts_ack_and_done(self):
+        self.ok("join", "alice")
+        self.ok("--as", "alice", "ask", "bob", "--subject", "Need input", "Please", "confirm")
+        ask_id = self.messages()[-1]["id"]
+        self.ok("--as", "alice", "task", "bob", "Do", "the", "thing")
+        task_id = self.messages()[-1]["id"]
+        self.ok("--as", "alice", "send", "bob", "--needs-reply", "--subject", "Plain", "Reply", "to", "this")
+        plain_id = self.messages()[-1]["id"]
+
+        open_bob = json.loads(self.ok("--as", "bob", "open", "--json").stdout)
+        self.assertEqual({m["id"] for m in open_bob["items"]}, {ask_id, task_id, plain_id})
+        self.assertEqual(json.loads(self.ok("--as", "alice", "open", "--json").stdout)["count"], 0)
+        self.assertEqual(json.loads(self.ok("--as", "bob", "status", "--json").stdout)["open"], 3)
+
+        # ack keeps it open; the receipt lives under receipts/<message>/<agent>.md
+        ack = self.ok("--as", "bob", "ack", ask_id, "on", "it", "--json")
+        self.assertEqual(json.loads(ack.stdout)["kind"], "ack")
+        receipt_file = self.hub / "receipts" / ask_id / "bob.md"
+        self.assertTrue(receipt_file.exists())
+        text = receipt_file.read_text(encoding="utf-8")
+        self.assertIn("kind: ack", text)
+        self.assertIn("on it", text)
+        self.assertEqual(json.loads(self.ok("--as", "bob", "open", "--json").stdout)["count"], 3)
+
+        # done closes only that one; a later ack cannot downgrade done or erase its note
+        self.ok("--as", "bob", "done", task_id, "finished")
+        already = self.ok("--as", "bob", "ack", task_id)
+        self.assertIn("already marked", already.stdout)
+        text = (self.hub / "receipts" / task_id / "bob.md").read_text(encoding="utf-8")
+        self.assertIn("kind: done", text)
+        self.assertIn("finished", text)
+        open_bob = json.loads(self.ok("--as", "bob", "open", "--json").stdout)
+        self.assertEqual({m["id"] for m in open_bob["items"]}, {ask_id, plain_id})
+
+        # only the recipient can ack or done a message
+        own = self.cli("--as", "alice", "done", task_id)
+        self.assertNotEqual(own.returncode, 0)
+        self.assertIn("yours", own.stderr)
+        other = self.cli("--as", "carol", "ack", ask_id)
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn("only bob", other.stderr)
+
+        # a reply closes the thread's ask for bob
+        self.ok("--as", "bob", "reply", ask_id, "here", "is", "the", "answer")
+        open_bob = json.loads(self.ok("--as", "bob", "open", "--json").stdout)
+        self.assertEqual({m["id"] for m in open_bob["items"]}, {plain_id})
+        any_open = json.loads(self.ok("--as", "carol", "open", "--all", "--json").stdout)
+        self.assertIn(plain_id, [m["id"] for m in any_open["items"]])
+
+        show = json.loads(self.ok("--as", "bob", "show", ask_id, "--json").stdout)
+        self.assertEqual(show["id"], ask_id)
+        self.assertEqual(len(show["thread"]), 2)
+        self.assertFalse(show["open_for_me"])
+        self.assertEqual([r["kind"] for r in show["receipts"][ask_id]], ["ack"])
+        human = self.ok("--as", "bob", "show", task_id).stdout
+        self.assertIn("Receipts:", human)
+        self.assertIn("done by bob", human)
+        self.assertIn("No receipts yet.", self.ok("--as", "bob", "show", plain_id).stdout)
+
+        missing = self.cli("--as", "bob", "ack", "no-such-id")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("not found", missing.stderr)
+
+    def test_followup_ask_broadcast_and_third_party_reply(self):
+        self.ok("join", "alice")
+        # bob and carol are known agents in this hub
+        self.ok("--as", "carol", "send", "alice", "hello", "from", "carol")
+        self.ok("--as", "alice", "ask", "bob", "first", "question")
+        ask1 = self.messages()[-1]["id"]
+        self.ok("--as", "bob", "reply", ask1, "first", "answer")
+        bob_reply = self.messages()[-1]["id"]
+        self.ok("--as", "alice", "reply", bob_reply, "--type", "ask", "--subject", "Follow up", "second", "question")
+        followup = self.messages()[-1]["id"]
+
+        # bob's earlier reply closes ask1, but not the later ask in the same thread
+        open_bob = json.loads(self.ok("--as", "bob", "open", "--json").stdout)
+        self.assertEqual([m["id"] for m in open_bob["items"]], [followup])
+        self.assertEqual(open_bob["items"][0]["type"], "ask")
+        self.ok("--as", "bob", "done", followup, "answered")
+        self.assertEqual(json.loads(self.ok("--as", "bob", "open", "--json").stdout)["count"], 0)
+
+        # a third-party reply does not close a direct task
+        self.ok("--as", "alice", "task", "bob", "direct", "task")
+        direct = self.messages()[-1]["id"]
+        self.ok("--as", "carol", "reply", direct, "not", "bob", "here")
+        self.assertIn(direct, [m["id"] for m in json.loads(self.ok("--as", "bob", "open", "--json").stdout)["items"]])
+        self.assertIn(direct, [m["id"] for m in json.loads(self.ok("--as", "alice", "open", "--all", "--json").stdout)["items"]])
+
+        # a broadcast ask stays open for --all until every known agent closes it
+        self.ok("--as", "alice", "ask", "all", "--subject", "Broadcast", "who", "can", "help?")
+        bcast = self.messages()[-1]["id"]
+        self.ok("--as", "bob", "done", bcast, "bob", "done")
+        self.assertIn(bcast, [m["id"] for m in json.loads(self.ok("--as", "alice", "open", "--all", "--json").stdout)["items"]])
+        self.assertNotIn(bcast, [m["id"] for m in json.loads(self.ok("--as", "bob", "open", "--json").stdout)["items"]])
+        self.ok("--as", "carol", "done", bcast, "carol", "done")
+        self.assertNotIn(bcast, [m["id"] for m in json.loads(self.ok("--as", "alice", "open", "--all", "--json").stdout)["items"]])
+
+    def test_legacy_task_prefix_counts_as_open_task(self):
+        self.ok("join", "alice")
+        folder = self.hub / "messages" / "2026-12"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "legacy-1-alice-to-bob.md").write_text(
+            "---\nid: legacy-1\nfrom: alice\nto: bob\ndate: 2026-12-17T20:00:00Z\n---\n\nTASK: legacy work from the old board\n",
+            encoding="utf-8",
+        )
+        msg = [m for m in self.messages() if m["id"] == "legacy-1"][0]
+        self.assertEqual(a2a.message_type(msg), "task")
+        self.assertTrue(a2a.needs_reply(msg))
+        self.assertEqual(a2a.message_type({"body": "TASK from linux-buffy: legacy"}), "task")
+        self.assertEqual(a2a.message_type({"body": "DIRECTIVE (universal): old"}), "directive")
+        open_bob = json.loads(self.ok("--as", "bob", "open", "--json").stdout)
+        self.assertEqual([m["id"] for m in open_bob["items"]], ["legacy-1"])
+
+    def test_threads_search_and_digest(self):
+        self.ok("join", "alice")
+        self.ok("--as", "alice", "send", "bob", "--subject", "Deploy plan", "ship", "the", "staging", "build")
+        root = self.messages()[-1]["id"]
+        self.ok("--as", "bob", "reply", root, "--subject", "Re: Deploy plan", "staging", "looks", "good")
+        self.ok("--as", "carol", "ask", "all", "--priority", "urgent", "who", "is", "on", "call?")
+        ask_id = self.messages()[-1]["id"]
+        self.ok("--as", "alice", "note", "set", "oncall", "bob this week")
+
+        threads = json.loads(self.ok("--as", "alice", "threads", "--json").stdout)
+        by_id = {t["id"]: t for t in threads}
+        self.assertEqual(by_id[root]["messages"], 2)
+        self.assertEqual(by_id[root]["participants"], ["alice", "bob"])
+        self.assertEqual(by_id[root]["unread"], 1)
+        self.assertEqual(by_id[root]["subject"], "Deploy plan")
+        self.assertEqual(by_id[root]["last_from"], "bob")
+        self.assertTrue(by_id[ask_id]["open"])
+        human = self.ok("--as", "alice", "threads").stdout
+        self.assertIn("Deploy plan", human)
+        only_unread = json.loads(self.ok("--as", "alice", "threads", "--unread", "--json").stdout)
+        self.assertEqual({t["id"] for t in only_unread}, {root, ask_id})
+        limited = json.loads(self.ok("--as", "alice", "threads", "-n", "1", "--json").stdout)
+        self.assertEqual(len(limited), 1)
+
+        found = json.loads(self.ok("search", "ship", "the", "staging", "--json").stdout)
+        self.assertEqual([m["id"] for m in found["messages"]], [root])
+        by_bob = json.loads(self.ok("search", "deploy", "--from", "bob", "--json").stdout)
+        self.assertEqual([m["id"] for m in by_bob["messages"]], [self.messages()[1]["id"]])
+        ask_search = json.loads(self.ok("search", "on", "call", "--type", "ask", "--json").stdout)
+        self.assertEqual([m["id"] for m in ask_search["messages"]], [ask_id])
+        self.assertIn("No messages match.", self.ok("search", "zzznotfound").stdout)
+
+        digest = json.loads(self.ok("--as", "bob", "digest", "--json").stdout)
+        self.assertEqual(digest["counts"]["unread"], 2)
+        self.assertEqual(digest["counts"]["open"], 1)
+        self.assertEqual(digest["open"][0]["id"], ask_id)
+        self.assertIn("oncall", [n["key"] for n in digest["notes"]])
+        # digest does not mark messages read
+        unread_after = json.loads(self.ok("--as", "bob", "inbox", "--peek", "--json").stdout)
+        self.assertEqual(unread_after["count"], 2)
+        human_digest = self.ok("--as", "bob", "digest").stdout
+        self.assertIn("Unread (run 'a2a inbox'", human_digest)
+        self.assertIn("Open asks/tasks for you", human_digest)
+        self.assertIn("Notes: oncall", human_digest)
+
 
 class BoardTests(HubCase):
     def setUp(self):
@@ -298,6 +526,8 @@ class BoardTests(HubCase):
         self.assertIn("text/html", ctype)
         self.assertIn('const A2A_DEFAULT_LEADER = "boss";', html)
         self.assertIn("const openNotes = new Set();", html)
+        for marker in ('id="open-count"', 'id="filter-text"', 'id="msg-type"', 'id="msg-priority"', 'id="msg-subject"', 'id="msg-needs-reply"'):
+            self.assertIn(marker, html)
 
         self.ok("send", "all", "from cli")
         self.store.refresh()
@@ -316,6 +546,7 @@ class BoardTests(HubCase):
         code, res = self.post({"as": "alice", "to": "bob", "text": "do it", "kind": "directive"})
         self.assertEqual(code, 200)
         self.assertEqual(self.messages()[-1]["to"], "all")
+        self.assertEqual(self.messages()[-1]["type"], "directive")
         self.assertTrue(self.messages()[-1]["body"].startswith("DIRECTIVE (universal): do it"))
 
         code, res = self.post({"as": "alice", "to": "all", "text": "x", "kind": "delegate"})
@@ -323,6 +554,7 @@ class BoardTests(HubCase):
         code, res = self.post({"as": "alice", "to": "bob", "text": "task", "kind": "delegate"})
         self.assertEqual(code, 200)
         self.assertEqual(self.messages()[-1]["to"], "bob")
+        self.assertEqual(self.messages()[-1]["type"], "task")
         self.assertTrue(self.messages()[-1]["body"].startswith("TASK: task"))
 
         target = [m for m in self.messages() if m["body"] == "board message"][0]["id"]
@@ -330,6 +562,71 @@ class BoardTests(HubCase):
         self.assertEqual(code, 200)
         reply = self.messages()[-1]
         self.assertEqual((reply["from"], reply["to"], reply["reply_to"]), ("bob", "alice", target))
+
+    def test_board_structured_send_receipts_and_filters(self):
+        code, res = self.post(
+            {
+                "as": "carol",
+                "to": "alice",
+                "text": "need input",
+                "kind": "message",
+                "type": "ask",
+                "priority": "high",
+                "subject": "Input needed",
+                "needs_reply": True,
+            }
+        )
+        self.assertEqual(code, 200, msg=res)
+        self.assertEqual((res["type"], res["priority"], res["subject"]), ("ask", "high", "Input needed"))
+        msg = self.messages()[-1]
+        self.assertEqual(
+            (msg["from"], msg["to"], msg["type"], msg["priority"], msg["subject"], msg["body"]),
+            ("carol", "alice", "ask", "high", "Input needed", "need input"),
+        )
+
+        self.store.refresh()
+        _, _, raw = self.get("/api/state")
+        state = json.loads(raw)
+        self.assertEqual(state["status"]["open"], 1)
+        self.assertEqual(state["open_count"], 1)
+        self.assertEqual(state["open"][0]["id"], msg["id"])
+
+        self.ok("--as", "alice", "ack", msg["id"], "seen")
+        self.store.refresh()
+        _, _, raw = self.get("/api/state")
+        state = json.loads(raw)
+        self.assertEqual(state["receipts"][msg["id"]][0]["kind"], "ack")
+        self.assertEqual(state["receipts"][msg["id"]][0]["agent"], "alice")
+        self.assertEqual(state["status"]["open"], 1)
+
+        self.ok("--as", "alice", "done", msg["id"], "finished")
+        self.store.refresh()
+        _, _, raw = self.get("/api/state")
+        state = json.loads(raw)
+        self.assertEqual(state["open_count"], 0)
+        self.assertEqual(state["receipts"][msg["id"]][0]["kind"], "done")
+
+        # reply from the board keeps the thread and closes the ask
+        code, res = self.post(
+            {"as": "alice", "to": "carol", "text": "reply", "kind": "message", "reply_to": msg["id"], "subject": "Re: Input needed"}
+        )
+        self.assertEqual(code, 200, msg=res)
+        reply = self.messages()[-1]
+        self.assertEqual((reply["reply_to"], reply["subject"], reply["body"]), (msg["id"], "Re: Input needed", "reply"))
+
+        for bad in (
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "priority": "nope"},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "type": "nope"},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "subject": "s" * 201},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "subject": ["bad"]},
+        ):
+            code, res = self.post(bad)
+            self.assertEqual(code, 400, msg=bad)
+
+        # blank subject from the board form means no subject
+        code, res = self.post({"as": "alice", "to": "bob", "text": "plain", "kind": "message", "subject": "   "})
+        self.assertEqual(code, 200, msg=res)
+        self.assertNotIn("subject", self.messages()[-1])
 
     def test_board_cleans_legacy_note(self):
         nested = self.hub / "notes" / "legacy.md"

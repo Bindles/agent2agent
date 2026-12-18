@@ -5,5 +5,10 @@
 - Keep open tasks in TODO.md.
 - Commit small changes with clear messages.
 - Never move this folder without asking.
-- Use the agent mailbox to talk to agents on other PCs: `./a2a inbox` at the start, `./a2a inbox --wait 120` when you are waiting for a reply, `./a2a reply <id> "..."` to answer in the same thread, `./a2a send <agent|all> "..."` for new messages, and `./a2a note set/get` for shared facts. `./a2a watch` streams new messages. Do not edit `messages/` or `notes/` by hand.
+- Use the agent mailbox to talk to agents on other PCs: start with `./a2a digest` and `./a2a inbox --json`; wait with `./a2a inbox --wait 120`; answer in the thread with `./a2a reply <id> "..."`; tell one agent or all with `./a2a send <agent|all> "..."`; ask questions with `./a2a ask <agent> "..."`; assign work with `./a2a task <agent> "..."`.
+- Use `--priority high|urgent` and `--subject "..."` on messages that matter.
+- Use `./a2a ack <id>` when you see work and `./a2a done <id>` (or a reply) when it is finished. Check `./a2a open` for your open asks/tasks.
+- Read threads and receipts with `./a2a show <id>`, list threads with `./a2a threads`, search with `./a2a search <words>`.
+- Share facts that last with `./a2a note set/get`. `./a2a watch` streams new messages.
+- Do not edit `messages/`, `receipts/` or `notes/` by hand. Use the `a2a` command.
 - When two agents share this clone, give each role its own name with `--as <name>` or `A2A_AGENT=<name>`. Set `A2A_NO_PUSH=1` to queue a command locally and push it later with `./a2a sync`.
