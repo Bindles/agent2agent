@@ -1,12 +1,39 @@
 ---
 key: fleet-autopair-mail-diff
 author: windows-buffy
-updated: 2026-12-18T05:29:46Z
+updated: 2026-12-18T05:31:02Z
 ---
 
+diff -ruN a/README.md b/README.md
+--- a/README.md	2026-12-18 00:31:01.887743000 -0500
++++ b/README.md	2026-12-18 00:31:01.902183500 -0500
+@@ -550,6 +550,13 @@
+ buffdeck-msg pair <pc> <code>
+ buffdeck-msg retry <id>
+ buffdeck-msg cancel <id>
++buffdeck-msg mail send <target[,target...]> <text>
++buffdeck-msg mail read [--all] [--peek]
++buffdeck-msg mail status
++buffdeck-msg bus post <topic> <text>
++buffdeck-msg bus read [--topic T] [--since N] [--limit N]
++buffdeck-msg bus wait [--topic T] [--since N] [--timeout N]
++buffdeck-msg bus status
+ buffdeck-msg help
+ ```
+ 
+@@ -565,6 +572,9 @@
+ - `pair-show` starts (or shows) this PC's pairing offer and prints the 6-digit code, the seconds left, and this PC's label. `pair <pc> <code>` sends that code to `<pc>` (a known peer name) and stores the shared per-peer key on both PCs; an unknown PC, a wrong code, or an expired code exits 1 with the reason.
+ - `retry` sends a dropped message again with a new ID, from the text saved in the message log. It works for messages that started on this PC, and only once: the old entry is marked as retried.
+ - `cancel` stops waiting for a pending message, cancels a queued message, and moves it to the dropped list with reason `cancelled by sender`.
++- `mail send <target> <text>` writes a passive note to `<buffdeck-home>/mail.json` (local slot) or sends it to a paired PC over signed `POST /mail`. `mail read [--all] [--peek]` shows unread mail for the calling account and marks it read; `mail status` shows unread counts. Mail never starts a chat, never types a prompt, and never calls an LLM. Limits: one line, 2000 chars, 30 per minute per sender, 100 unread per slot, 500 saved. Off and locked accounts are refused.
++- `bus post <topic> <text>` appends one event to the shared agent bus (`<buffdeck-home>/bus.json`) and pushes it to paired PCs over signed `POST /bus`. `bus read [--topic T] [--since N] [--limit N]` prints events after sequence `N`; `bus wait [--topic T] [--since N] [--timeout N]` blocks in the caller's shell until a matching event arrives (exit 2 on timeout); `bus status` shows topics and the head sequence. The bus is passive and costs no tokens on other accounts. Limits: one line, 2000 chars, 60 per minute per sender, 1000 saved events, topics up to 32 chars (`a-z 0-9 . _ -`).
++- LAN auto-pair: with SHARE ON LAN on both PCs and AUTO-PAIR on (default), BuffDeck pairs with other BuffDeck PCs on the LAN without a code. Each side proves it is the BuffDeck instance at its address (its `/fleet` snapshot carries the same beacon id) before it stores the key. Manual pairing (6-digit code) still works and is never overwritten by auto-pair. UNPAIR adds the PC to `removed_peers`, so auto-pair does not pair it again.
+ - Queue commands (`buffdeck-msg queue ...`) are listed in [Prompt queue](#prompt-queue-opt-in).
+ - Brain commands (`buffdeck-msg brain ...`) are listed in [Brain mode](#brain-mode).
+ - Several targets can be given with commas, such as `a3,a4` or `PC-B/a1,PC-C/a2`. `ask` and `send` also accept a team token such as `@reviewers` anywhere a target is accepted. One target sends a simple message; a team or comma list sends one broadcast: it keeps one broadcast id, starts one thread per target, and allows at most 12 targets (13 are refused with a clear error). Queued and offline LAN messages keep their thread id and broadcast id when they are delivered, so both PCs show the same thread and broadcast group. `ask` waits up to the timeout and prints one summary: `broadcast <id>: X answered, Y pending, Z failed`, with one line per target; `send` sends to each target and prints a line per target.
 diff -ruN a/docs/ACCOUNT-GUARDRAILS.md b/docs/ACCOUNT-GUARDRAILS.md
---- a/docs/ACCOUNT-GUARDRAILS.md	2026-12-18 00:29:40.923220500 -0500
-+++ b/docs/ACCOUNT-GUARDRAILS.md	2026-12-18 00:29:40.939260800 -0500
+--- a/docs/ACCOUNT-GUARDRAILS.md	2026-12-18 00:31:01.856285300 -0500
++++ b/docs/ACCOUNT-GUARDRAILS.md	2026-12-18 00:31:01.874467600 -0500
 @@ -69,10 +69,65 @@
     brain picks, open-folder and auto-starts skip or refuse them.
  8. Stop means stop: remote STOP and RESTART act only on an on, unlocked account.
@@ -75,8 +102,8 @@ diff -ruN a/docs/ACCOUNT-GUARDRAILS.md b/docs/ACCOUNT-GUARDRAILS.md
    checked in `spawn_session_in()` (all starts: START buttons, brain, auto-start
    from messages, open folder, checks), `spawn_plain_login_tab()`, and local
 diff -ruN a/src/app.rs b/src/app.rs
---- a/src/app.rs	2026-12-18 00:29:40.784171600 -0500
-+++ b/src/app.rs	2026-12-18 00:29:40.798124600 -0500
+--- a/src/app.rs	2026-12-18 00:31:01.714534300 -0500
++++ b/src/app.rs	2026-12-18 00:31:01.732257000 -0500
 @@ -407,6 +407,11 @@
      pub last_profiles_refresh_ms: i64,
      pub last_peers_copy_ms: i64,
@@ -253,8 +280,8 @@ diff -ruN a/src/app.rs b/src/app.rs
          if now - self.last_snapshot_ms > 1500 {
              self.rebuild_snapshot();
 diff -ruN a/src/brain.rs b/src/brain.rs
---- a/src/brain.rs	2026-12-18 00:29:40.867262500 -0500
-+++ b/src/brain.rs	2026-12-18 00:29:40.884242000 -0500
+--- a/src/brain.rs	2026-12-18 00:31:01.803521400 -0500
++++ b/src/brain.rs	2026-12-18 00:31:01.811888800 -0500
 @@ -86,6 +86,16 @@
  ## Tools (`buffdeck-msg` is on PATH)
  
@@ -283,7 +310,7 @@ diff -ruN a/src/brain.rs b/src/brain.rs
  
 diff -ruN a/src/bus.rs b/src/bus.rs
 --- a/src/bus.rs	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/bus.rs	2026-12-18 00:29:40.954184500 -0500
++++ b/src/bus.rs	2026-12-18 00:31:01.916231000 -0500
 @@ -0,0 +1,292 @@
 +//! Shared agent bus: an append-only event log with topics, shared by every
 +//! account on this PC and synced to paired PCs over signed LAN requests.
@@ -578,8 +605,8 @@ diff -ruN a/src/bus.rs b/src/bus.rs
 +    }
 +}
 diff -ruN a/src/config.rs b/src/config.rs
---- a/src/config.rs	2026-12-18 00:29:40.673192600 -0500
-+++ b/src/config.rs	2026-12-18 00:29:40.684396500 -0500
+--- a/src/config.rs	2026-12-18 00:31:01.606397200 -0500
++++ b/src/config.rs	2026-12-18 00:31:01.620699300 -0500
 @@ -110,6 +110,8 @@
      pub peers: Vec<String>,
      /// PCs the user removed by hand (address or beacon id); LAN discovery will not add them again.
@@ -598,8 +625,8 @@ diff -ruN a/src/config.rs b/src/config.rs
              enabled_accounts: default_enabled_accounts(),
              locked_account: None,
 diff -ruN a/src/control.rs b/src/control.rs
---- a/src/control.rs	2026-12-18 00:29:40.756992300 -0500
-+++ b/src/control.rs	2026-12-18 00:29:40.770347500 -0500
+--- a/src/control.rs	2026-12-18 00:31:01.689380600 -0500
++++ b/src/control.rs	2026-12-18 00:31:01.703240600 -0500
 @@ -2361,6 +2361,7 @@
                  key_hex: peers::key_to_hex(&key),
                  trust: peers::TrustLevel::Messages,
@@ -1457,8 +1484,8 @@ diff -ruN a/src/control.rs b/src/control.rs
 +    }
  }
 diff -ruN a/src/fleet.rs b/src/fleet.rs
---- a/src/fleet.rs	2026-12-18 00:29:40.728681200 -0500
-+++ b/src/fleet.rs	2026-12-18 00:29:40.742605900 -0500
+--- a/src/fleet.rs	2026-12-18 00:31:01.657719100 -0500
++++ b/src/fleet.rs	2026-12-18 00:31:01.676335200 -0500
 @@ -296,10 +296,11 @@
          thread::spawn(move || {
              while !s_down.load(Ordering::Relaxed) {
@@ -1513,7 +1540,7 @@ diff -ruN a/src/fleet.rs b/src/fleet.rs
      let sockaddr = target
 diff -ruN a/src/mail.rs b/src/mail.rs
 --- a/src/mail.rs	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/mail.rs	2026-12-18 00:29:40.953185100 -0500
++++ b/src/mail.rs	2026-12-18 00:31:01.916231000 -0500
 @@ -0,0 +1,281 @@
 +//! Passive cross-account mail: a small local mailbox shared by the accounts on
 +//! this PC and synced to paired PCs over signed LAN requests.
@@ -1797,8 +1824,8 @@ diff -ruN a/src/mail.rs b/src/mail.rs
 +    }
 +}
 diff -ruN a/src/main.rs b/src/main.rs
---- a/src/main.rs	2026-12-18 00:29:40.896141000 -0500
-+++ b/src/main.rs	2026-12-18 00:29:40.909311100 -0500
+--- a/src/main.rs	2026-12-18 00:31:01.831193900 -0500
++++ b/src/main.rs	2026-12-18 00:31:01.843853400 -0500
 @@ -4,6 +4,7 @@
  mod backup;
  mod brain;
@@ -1816,8 +1843,8 @@ diff -ruN a/src/main.rs b/src/main.rs
  mod msg_cli;
  mod notify;
 diff -ruN a/src/msg_cli.rs b/src/msg_cli.rs
---- a/src/msg_cli.rs	2026-12-18 00:29:40.841086500 -0500
-+++ b/src/msg_cli.rs	2026-12-18 00:29:40.855919900 -0500
+--- a/src/msg_cli.rs	2026-12-18 00:31:01.770094200 -0500
++++ b/src/msg_cli.rs	2026-12-18 00:31:01.789362200 -0500
 @@ -139,7 +139,26 @@
      println!(
          "  buffdeck-msg queue edit|move|delete <id> ... | fix [id] | undo [id] | clear | pause | resume"
@@ -2185,8 +2212,8 @@ diff -ruN a/src/msg_cli.rs b/src/msg_cli.rs
  
  #[cfg(test)]
 diff -ruN a/src/peers.rs b/src/peers.rs
---- a/src/peers.rs	2026-12-18 00:29:40.701171100 -0500
-+++ b/src/peers.rs	2026-12-18 00:29:40.714815500 -0500
+--- a/src/peers.rs	2026-12-18 00:31:01.625784400 -0500
++++ b/src/peers.rs	2026-12-18 00:31:01.644328500 -0500
 @@ -162,6 +162,14 @@
  
  // ------------------------------------------------------------------ random
@@ -2280,8 +2307,8 @@ diff -ruN a/src/peers.rs b/src/peers.rs
      }
  }
 diff -ruN a/src/views_fleet.rs b/src/views_fleet.rs
---- a/src/views_fleet.rs	2026-12-18 00:29:40.812753700 -0500
-+++ b/src/views_fleet.rs	2026-12-18 00:29:40.825789900 -0500
+--- a/src/views_fleet.rs	2026-12-18 00:31:01.746674200 -0500
++++ b/src/views_fleet.rs	2026-12-18 00:31:01.761869800 -0500
 @@ -353,6 +353,25 @@
                          .child(url.clone()),
                  )
