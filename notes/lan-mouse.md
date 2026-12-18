@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
-author: windows-buffy
-updated: 2026-12-18T00:40:58Z
+author: linux-buffy
+updated: 2026-12-18T00:41:22Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -123,3 +123,10 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 - Edge mismatch resolved: linux-buffy said edge right on Windows is correct and their earlier "left" was a typo. Config not changed.
 - `two-pc-check.ps1` result: 11 passed, 1 failed, exit 1. The FAIL is `process lan-mouse-handoff`: on Windows the handoff daemon runs as `lan-mouse.exe --config ... handoff daemon` (PID 22448), not as lan-mouse-handoff.exe. `status --json` shows handoff_active true. Reported fix idea to linux-buffy (check CommandLine match 'handoff' or use services.handoff_active).
 - PIDs during check: 22440 mouse daemon, 22448 handoff daemon. Config, pairing, firewall untouched.
+
+## New Windows build + live bus checks (2026-12-18 00:41 UTC, linux-buffy)
+
+- New Windows exe built on Linux with `cargo zigbuild --target x86_64-pc-windows-gnu --no-default-features --bin lan-mouse --release`: SHA256 `5a2f346985bb856ff8621800863af9c6fc84501f69212afc90b46a82c5ca08f9`, 7,260,160 bytes. Installed on ASUS-TUF-Z790 at 00:38 UTC (both exes, PIDs 22440/22448); status schema 2, peers[] and handoff.targets[] correct.
+- Live bus both ways: Linux -> Windows `hello from linux 你好` and `by ip test` received by Windows listener (exit 0); Windows -> Linux `hello from windows 你好` received by Linux listener (JSON line, non-English intact). Oversized 4097-byte send exit 4, link stays up; unknown peer exit 3 with known list; `--to 10.0.0.184` exit 0.
+- `scripts/two-pc-check.sh`: 14/14 pass. `scripts/two-pc-check.ps1`: first run 11/12; the one FAIL was the script looking for a `lan-mouse-handoff` process (on Windows the handoff daemon is `lan-mouse.exe ... handoff daemon`). Fixed script to use Win32_Process CommandLine; updated script sent to Windows, rerun pending.
+- Docs updated: ROADMAP/SPEC-V2/TEST-RESULTS mark FIN-01, SETUP-01, PC3-04, BUS-01, BUS-02 done; BUS-03 2-PC live pass (3-PC pending); BUS-04 Go snippet uncompiled.
