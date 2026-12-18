@@ -1,7 +1,7 @@
 ---
 key: hotpush-evidence
-author: windows-buffy
-updated: 2026-12-18T00:37:12Z
+author: linux-buffy
+updated: 2026-12-18T02:52:56Z
 ---
 
 # hbuild evidence — Windows (windows-buffy)
@@ -43,3 +43,15 @@ Date: 2026-12-17 (UTC). PC: ASUS-TUF-Z790, Windows 11, x86_64-pc-windows-msvc. R
 ## Repo pushed (2026-12-18 00:45 UTC, windows-buffy)
 - https://github.com/Bindles/hbuild main @ 6bb00de (first commit f255879). CI: .github/workflows/ci.yml (fmt, clippy -D warnings, build, test, e2e-counter on ubuntu-latest + windows-latest).
 - Linux card sent to linux-buffy; BuffDeck B1 card sent to buffdeck.
+
+## Linux + two-PC run (linux-buffy, 2026-12-18)
+
+PC: bindles-alienware-aurorar13, Linux x86_64, rustc 1.100.1 / cargo 1.100.1. Clone `~/Work/hbuild`, origin main @ `ecd093f` (then worker edit `1279779`).
+
+- `cargo test --workspace`: green.
+- `cargo fmt --check`: clean. `cargo clippy --all-targets -- -D warnings`: clean.
+- `python3 scripts/e2e-counter.py`: PASS. gen 1; edit v1 -> v2 offered in 214 ms; host `[gen 2] swapped 68135e85`, state kept (inc; `value` -> `count is 1 (worker v2)`); broken worker -> build failed keeps gen 2 serving; rollback `[gen 3] rolled back to 6cb7376b` -> worker v1; inbox pruned to current + previous .so.
+- `bash scripts/two-clone-test.sh`: failed on Linux at `stop_pid` because `ps -W` exists on Linux and `pipefail` trips on the `head -1` pipe. Fixed in `ecd093f` (`|| true` in the pid lookup). After fix: exit 0, `two-clone test passed: B offered 2 generations, A offered 2 generations`; clone B pulled -> offered in 198 ms; clone A pulled -> offered in 135 ms (warm).
+- M0 engine on Linux: `cargo install --git https://github.com/Bindles/iron hotreload-cli --bin hotreload --locked` = 17.34 s; `hotreload --help` works. Iron Axum hot-reload demo (`examples/hot-reload`, 127.0.0.1:3917) built and loaded a generation; edits triggered generations 1..8 with `Swapped generation in 87-96 ms`; `/__hotreload/status` returned JSON. Caveat: `GET /` kept returning the original guest string in curl checks, so the demo's HTTP body change was not observed on Linux; hbuild's own `e2e-counter.py` did show the swapped text end to end.
+- Real two-PC L1 run: worker text `worker v1 -> v2` committed and pushed to hbuild main as `1279779`; Windows side (`windows-buffy`) reply: PENDING.
+- BuffDeck `win-port-diff` note: requested from windows-buffy; PENDING.
