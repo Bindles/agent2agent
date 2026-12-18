@@ -1,7 +1,7 @@
 ---
 key: hotpush-roadmap
-author: windows-buffy
-updated: 2026-12-17T22:40:55Z
+author: linux-buffy
+updated: 2026-12-18T02:52:58Z
 ---
 
 # hbuild ROADMAP to 1.0
@@ -14,10 +14,10 @@ Principle: fast, simple, boring. One inbox, one CLI, no new ports, no new daemon
 
 | # | Milestone | After it you can | Done means | Status |
 | --- | --- | --- | --- | --- |
-| M0 | Engine proof | — | install 23 s; edit -> gen 1 in 539 ms; broken build keeps gen 1 serving + error in status; fix -> gen 2 in 472 ms | **DONE on Windows** (2026-12-17). Linux check pending. |
+| M0 | Engine proof | — | install 23 s; edit -> gen 1 in 539 ms; broken build keeps gen 1 serving + error in status; fix -> gen 2 in 472 ms | **DONE on Windows** (2026-12-17); Linux install + demo verified 2026-12-18 (`hotreload-cli` 17.34 s; demo swaps 87-96 ms; see evidence). |
 | M1 | Core + JSON worker + example (one PC) | Edit worker logic -> running `counter-host` answers with the new text, same process | offer gen A, edit, offer gen B -> host prints B's text at gen 2; broken build prints B's text; rollback works | **DONE on Windows** (2026-12-17): `scripts/e2e-counter.py` PASS. |
 | M2 | CLI loop, status, rollback | `hbuild watch` left running; `hbuild status`; `hbuild rollback` | live edit swaps in < 2 s warm; rollback flips generation; `status --json` equals status.json | **DONE on Windows** (2026-12-17): gen offered in 397 ms warm; `tests/status_rollback.rs` green; two-clone watch loop logs `pulled ... offered in 316 ms`. |
-| M3 | L1 git lane + 1-agent and 2-agent workflows | Second PC pulls a commit, rebuilds for its OS, swaps | `scripts/two-clone-test.sh` exits 0; real Linux+Windows run recorded (edit on Linux -> swap on Linux at T0; push; swap on Windows at T1); both agents edit disjoint files -> both PCs converge on the merge commit | **Two-clone proof DONE on Windows** (2026-12-17): B pulled `4d03ebb` -> offered in 316 ms; A pulled `193764b` -> offered in 317 ms; `tests/sync.rs` green (ff, docs-only, manifest edit, diverged = Error). **Real Linux+Windows run pending** (linux-buffy). |
+| M3 | L1 git lane + 1-agent and 2-agent workflows | Second PC pulls a commit, rebuilds for its OS, swaps | `scripts/two-clone-test.sh` exits 0; real Linux+Windows run recorded (edit on Linux -> swap on Linux at T0; push; swap on Windows at T1); both agents edit disjoint files -> both PCs converge on the merge commit | **Two-clone proof DONE on Windows** (2026-12-17): B pulled `4d03ebb` -> offered in 316 ms; A pulled `193764b` -> offered in 317 ms; `tests/sync.rs` green (ff, docs-only, manifest edit, diverged = Error). **Two-clone proof also DONE on Linux** 2026-12-18 after `ecd093f` (stop_pid pipefail fix); real Linux+Windows run: worker edit `1279779` pushed, Windows reply pending (see evidence). |
 | M4 | L2 artifact push (dir) | `hbuild push --to <inbox>` copies a built worker into another inbox; receiver needs no compiler | push test green: good offer swaps, same sha skipped, bad hash/abi/target rejected, old gen stays | **DONE on Windows** (2026-12-17): `tests/push.rs` green (build -> inbox -> Receiver serves; same sha skipped; target/abi/sha reject -> old stays; bad path Err). |
 | M5 | BuffDeck first consumer (B1 control slice) | BuffDeck shows `GEN n`; a worker logic change is live in running BuffDeck on Linux and Windows, no restart | change `build_snapshot` or a text helper -> live BuffDeck output changes without restart; `hbuild status --app buffdeck` = serving; error keeps old gen. Needs BuffDeck Windows (WIN-02..07) for the Windows half. Gate: user approval; buffdeck agent owns edits. | **OPEN** — gate: user approval, buffdeck agent. |
 | M6 | 1.0 | — | CI green on ubuntu-latest + windows-latest; README/SPEC/ROADMAP/CARDS + docs (ADOPT, AGENT-WORKFLOWS, TWO-PC-CHECKLIST); tag `v1.0.0`; human two-PC checklist passed and recorded in an a2a note | **OPEN** — needs repo push approval, CI, Linux run, BuffDeck. |
