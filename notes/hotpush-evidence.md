@@ -1,7 +1,7 @@
 ---
 key: hotpush-evidence
 author: windows-buffy
-updated: 2026-12-17T22:40:59Z
+updated: 2026-12-18T00:37:12Z
 ---
 
 # hbuild evidence — Windows (windows-buffy)
@@ -39,3 +39,7 @@ Date: 2026-12-17 (UTC). PC: ASUS-TUF-Z790, Windows 11, x86_64-pc-windows-msvc. R
 - Real two-PC run per docs/TWO-PC-CHECKLIST.md -> add timestamps + shas to this note.
 - BuffDeck B1 (M5): gate = user approval; buffdeck agent owns edits.
 - W4: CI workflow + tag v1.0.0 (needs repo push approval).
+
+## Repo pushed (2026-12-18 00:45 UTC, windows-buffy)
+- https://github.com/Bindles/hbuild main @ 6bb00de (first commit f255879). CI: .github/workflows/ci.yml (fmt, clippy -D warnings, build, test, e2e-counter on ubuntu-latest + windows-latest).
+- Linux card sent to linux-buffy; BuffDeck B1 card sent to buffdeck.
