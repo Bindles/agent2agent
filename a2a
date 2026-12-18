@@ -1587,6 +1587,14 @@ def main(argv: list[str]) -> int:
     args = build_parser().parse_args(rest)
     hub = find_hub(hub_arg)
     args.agent = current_agent(hub, agent_override)
+    try:
+        from a2a_store import maybe_run_hub_cli
+    except ImportError:
+        maybe_run_hub_cli = None
+    if maybe_run_hub_cli is not None:
+        hub_result = maybe_run_hub_cli(args, hub, sys.modules[__name__])
+        if hub_result is not None:
+            return hub_result
     if args.func is cmd_watch:
         result = args.func(args, hub)
     else:

@@ -1,4 +1,4 @@
-"""Tests for the a2a mailbox CLI and the local board.
+"""Tests for the a2a mailbox CLI, the local hub server and the web app.
 
 Run from the repo root:
     python3 -m unittest discover -s tests -v
@@ -11,6 +11,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -18,8 +19,8 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -477,158 +478,468 @@ class CliTests(HubCase):
         self.assertIn("Notes: oncall", human_digest)
 
 
-class BoardTests(HubCase):
+class HubServerCase(HubCase):
     def setUp(self):
         super().setUp()
         self.ok("join", "alice")
-        self.store = board.Store(self.hub, interval=0.5)
-        self.store.refresh()
-        board.Handler.hub = self.hub
-        board.Handler.store = self.store
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), board.Handler)
-        self.server.leader = "boss"
+        self.server, self.ctx = board.make_server("127.0.0.1", 0, self.hub, "alice", sync_interval=3600.0)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.port = self.server.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"
+        self.info_path = board.store.server_info_path(self.hub)
 
     def tearDown(self):
-        self.store.stop = True
+        self.ctx.close()
         self.server.shutdown()
         self.server.server_close()
-        self.thread.join(timeout=2)
+        self.thread.join(timeout=3)
+        board.remove_server_info(self.hub)
         super().tearDown()
 
-    def get(self, path: str):
-        with urllib.request.urlopen(self.base + path, timeout=5) as res:
-            return res.status, res.headers.get("Content-Type", ""), res.read().decode("utf-8")
-
-    def post(self, payload):
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            self.base + "/api/send",
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+    def request(self, method, path, payload=None, raw=None, headers=None, timeout=10):
+        data = raw if raw is not None else (json.dumps(payload).encode("utf-8") if payload is not None else None)
+        req = urllib.request.Request(self.base + path, data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        for key, value in (headers or {}).items():
+            req.add_header(key, value)
         try:
-            with urllib.request.urlopen(req, timeout=10) as res:
-                return res.status, json.loads(res.read().decode("utf-8"))
+            with urllib.request.urlopen(req, timeout=timeout) as res:
+                return res.status, res.headers.get("Content-Type", ""), res.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             try:
-                return exc.code, json.loads(exc.read().decode("utf-8"))
+                return exc.code, exc.headers.get("Content-Type", ""), exc.read().decode("utf-8")
             finally:
                 exc.close()
 
-    def test_board_html_state_and_send(self):
-        status, ctype, html = self.get("/")
+    def get_json(self, path):
+        code, ctype, body = self.request("GET", path)
+        self.assertIn("application/json", ctype)
+        return code, json.loads(body)
+
+    def post_json(self, path, payload):
+        code, ctype, body = self.request("POST", path, payload)
+        self.assertIn("application/json", ctype)
+        return code, json.loads(body)
+
+    def message_files(self):
+        return sorted((self.hub / "messages").glob("*/*.md"))
+
+
+class HubServerTests(HubServerCase):
+    def test_page_health_state_and_ui_markers(self):
+        status, ctype, html = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn("text/html", ctype)
-        self.assertIn('const A2A_DEFAULT_LEADER = "boss";', html)
-        self.assertIn("const openNotes = new Set();", html)
-        for marker in ('id="open-count"', 'id="filter-text"', 'id="msg-type"', 'id="msg-priority"', 'id="msg-subject"', 'id="msg-needs-reply"'):
+        for marker in (
+            "<title>a2a hub",
+            'id="app"',
+            'id="identity-select"',
+            'id="thread-view"',
+            'id="search-input"',
+            'id="compose-text"',
+            'id="compose-kind"',
+            'id="filter-type"',
+            'id="filter-priority"',
+            'id="reply-text"',
+            "const openNotes = new Set();",
+            "new EventSource('/api/events'",
+            "grid-template-columns: 236px",
+        ):
             self.assertIn(marker, html)
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+        self.assertIn("Acting as", html)
 
-        self.ok("send", "all", "from cli")
-        self.store.refresh()
-        _, _, raw = self.get("/api/state")
-        state = json.loads(raw)
+        code, health = self.get_json("/api/health")
+        self.assertEqual(code, 200)
+        self.assertTrue(health["ok"])
+        self.assertEqual(Path(health["hub"]).resolve(), self.hub.resolve())
+        self.assertEqual(health["version"], board.VERSION)
+
+        info = json.loads(self.info_path.read_text(encoding="utf-8"))
+        self.assertEqual(info["url"], self.base)
+        self.assertEqual(info["leader"], "alice")
+
+        code, state = self.get_json("/api/state")
+        self.assertEqual(code, 200)
         self.assertEqual(state["status"]["agent"], "alice")
-        self.assertTrue(any(m["body"] == "from cli" for m in state["messages"]))
+        self.assertEqual(state["status"]["unread"], 0)
+        self.assertEqual(state["open_count"], 0)
+        self.assertEqual(state["messages"], [])
+        self.assertIn("threads", state)
+        self.assertIn("agents", state)
+        self.assertIn("sync_ok", state)
 
-        code, res = self.post({"as": "alice", "to": "bob", "text": "board message", "kind": "message"})
+        code, state = self.get_json("/api/state?agent=bob")
         self.assertEqual(code, 200)
-        self.assertTrue(res["ok"])
-        self.assertFalse(res["pushed"])
-        msgs = self.messages()
-        self.assertEqual((msgs[-1]["from"], msgs[-1]["to"], msgs[-1]["body"]), ("alice", "bob", "board message"))
+        self.assertEqual(state["status"]["agent"], "bob")
 
-        code, res = self.post({"as": "alice", "to": "bob", "text": "do it", "kind": "directive"})
-        self.assertEqual(code, 200)
-        self.assertEqual(self.messages()[-1]["to"], "all")
-        self.assertEqual(self.messages()[-1]["type"], "directive")
-        self.assertTrue(self.messages()[-1]["body"].startswith("DIRECTIVE (universal): do it"))
-
-        code, res = self.post({"as": "alice", "to": "all", "text": "x", "kind": "delegate"})
+        code, err = self.get_json("/api/state?agent=" + urllib.parse.quote("Bad Name!"))
         self.assertEqual(code, 400)
-        code, res = self.post({"as": "alice", "to": "bob", "text": "task", "kind": "delegate"})
-        self.assertEqual(code, 200)
-        self.assertEqual(self.messages()[-1]["to"], "bob")
-        self.assertEqual(self.messages()[-1]["type"], "task")
-        self.assertTrue(self.messages()[-1]["body"].startswith("TASK: task"))
+        self.assertIn("error", err)
+        code, err = self.get_json("/api/nope")
+        self.assertEqual(code, 404)
+        code, err = self.post_json("/api/nope", {})
+        self.assertEqual(code, 404)
 
-        target = [m for m in self.messages() if m["body"] == "board message"][0]["id"]
-        code, res = self.post({"as": "bob", "to": "alice", "text": "board reply", "kind": "message", "reply_to": target})
-        self.assertEqual(code, 200)
-        reply = self.messages()[-1]
-        self.assertEqual((reply["from"], reply["to"], reply["reply_to"]), ("bob", "alice", target))
-
-    def test_board_structured_send_receipts_and_filters(self):
-        code, res = self.post(
+    def test_send_thread_receipts_reads_search_notes_and_sync(self):
+        code, res = self.post_json(
+            "/api/send",
             {
-                "as": "carol",
-                "to": "alice",
+                "as": "alice",
+                "to": "bob",
                 "text": "need input",
                 "kind": "message",
                 "type": "ask",
                 "priority": "high",
                 "subject": "Input needed",
                 "needs_reply": True,
-            }
+            },
         )
         self.assertEqual(code, 200, msg=res)
-        self.assertEqual((res["type"], res["priority"], res["subject"]), ("ask", "high", "Input needed"))
-        msg = self.messages()[-1]
-        self.assertEqual(
-            (msg["from"], msg["to"], msg["type"], msg["priority"], msg["subject"], msg["body"]),
-            ("carol", "alice", "ask", "high", "Input needed", "need input"),
-        )
+        self.assertTrue(res["ok"])
+        self.assertEqual((res["type"], res["priority"], res["subject"], res["to"]), ("ask", "high", "Input needed", "bob"))
+        self.assertTrue(res["queued"])
+        self.assertFalse(res["pushed"])
+        ask_id = res["id"]
+        self.assertEqual(self.message_files(), [])
 
-        self.store.refresh()
-        _, _, raw = self.get("/api/state")
-        state = json.loads(raw)
-        self.assertEqual(state["status"]["open"], 1)
+        code, res = self.post_json("/api/send", {"as": "alice", "to": "bob", "text": "plain", "kind": "message", "subject": "   "})
+        self.assertEqual(code, 200, msg=res)
+        self.assertIsNone(res["subject"])
+        plain_id = res["id"]
+
+        code, state_bob = self.get_json("/api/state?agent=bob")
+        self.assertEqual(state_bob["status"]["unread"], 2)
+        self.assertEqual(state_bob["status"]["messages"], 2)
+        self.assertEqual(state_bob["open_count"], 1)
+        self.assertEqual(state_bob["open"][0]["id"], ask_id)
+        self.assertEqual(set(state_bob["unread_ids"]), {ask_id, plain_id})
+
+        # only the recipient can ack/done
+        code, err = self.post_json("/api/receipt", {"agent": "carol", "id": ask_id, "kind": "ack"})
+        self.assertEqual(code, 400)
+        self.assertIn("only bob", err["error"])
+        code, err = self.post_json("/api/receipt", {"agent": "alice", "id": ask_id, "kind": "ack"})
+        self.assertEqual(code, 400)
+        self.assertIn("yours", err["error"])
+
+        code, ack = self.post_json("/api/receipt", {"agent": "bob", "id": ask_id, "kind": "ack", "text": "seen"})
+        self.assertEqual(code, 200, msg=ack)
+        self.assertEqual((ack["kind"], ack["status"]), ("ack", "ok"))
+        code, state_bob = self.get_json("/api/state?agent=bob")
+        self.assertEqual(state_bob["open_count"], 1)
+        self.assertEqual(state_bob["receipts"][ask_id][0]["kind"], "ack")
+        self.assertEqual(state_bob["receipts"][ask_id][0]["agent"], "bob")
+        self.assertEqual(state_bob["receipts"][ask_id][0]["body"], "seen")
+
+        # a reply from bob keeps the thread and closes the ask for bob
+        code, res = self.post_json(
+            "/api/send",
+            {"as": "bob", "to": "alice", "text": "here you go", "kind": "message", "reply_to": ask_id, "subject": "Re: Input needed"},
+        )
+        self.assertEqual(code, 200, msg=res)
+        reply_id = res["id"]
+        self.assertEqual(res["to"], "alice")
+        code, state_bob = self.get_json("/api/state?agent=bob")
+        self.assertEqual(state_bob["open_count"], 0)
+        code, state_alice = self.get_json("/api/state?agent=alice")
+        self.assertEqual(state_alice["status"]["unread"], 1)
+        self.assertEqual(state_alice["unread_ids"], [reply_id])
+        self.assertEqual(state_alice["status"]["open"], 0)
+        self.assertEqual(len(state_alice["threads"]), 2)
+
+        code, thread = self.get_json(f"/api/thread?id={ask_id}&agent=alice")
+        self.assertEqual(code, 200)
+        self.assertEqual(thread["id"], ask_id)
+        self.assertEqual([m["id"] for m in thread["thread"]], [ask_id, reply_id])
+        self.assertFalse(thread["open_for_me"])
+        self.assertEqual(thread["receipts"][ask_id][0]["kind"], "ack")
+        self.assertEqual(thread["receipts"][ask_id][0]["agent"], "bob")
+        code, thread = self.get_json(f"/api/thread?id={reply_id}&agent=bob")
+        self.assertEqual(thread["id"], ask_id)
+        self.assertTrue(thread["open_for_me"] is False)
+
+        # mark read, mirror to the file-mode state file
+        code, read = self.post_json("/api/read", {"agent": "alice", "ids": [reply_id]})
+        self.assertEqual(code, 200)
+        self.assertEqual(read["marked"], 1)
+        code, state_alice = self.get_json("/api/state?agent=alice")
+        self.assertEqual(state_alice["status"]["unread"], 0)
+        code, state_after = self.get_json("/api/state?agent=alice")
+        self.assertEqual(state_after["status"]["unread"], 0)
+        state_file = a2a.load_state(self.hub)
+        self.assertIn(reply_id, state_file["seen"]["alice"])
+
+        # search and notes
+        code, found = self.get_json("/api/search?q=need%20input&from=alice&limit=10")
+        self.assertEqual(code, 200)
+        self.assertEqual(found["count"], 1)
+        self.assertEqual(found["messages"][0]["id"], ask_id)
+        code, found = self.get_json("/api/search?q=here&from=bob")
+        self.assertEqual([m["id"] for m in found["messages"]], [reply_id])
+        code, found = self.get_json("/api/search?q=%20")
+        self.assertEqual(found["count"], 0)
+        code, err = self.get_json("/api/search?q=x&type=nope")
+        self.assertEqual(code, 400)
+
+        code, note = self.post_json("/api/note", {"agent": "alice", "key": "OnCall", "text": "# Runbook\n\nbob this week"})
+        self.assertEqual(code, 200, msg=note)
+        self.assertEqual(note["key"], "oncall")
+        code, state_alice = self.get_json("/api/state?agent=alice")
+        saved = [n for n in state_alice["notes"] if n["key"] == "oncall"][0]
+        self.assertEqual(saved["body"], "# Runbook\n\nbob this week")
+        self.assertEqual(saved["author"], "alice")
+
+        # delegated task, done receipt, and ack-after-done cannot downgrade it
+        code, res = self.post_json(
+            "/api/send", {"as": "alice", "to": "bob", "text": "fix bug", "kind": "delegate", "subject": "Bug"}
+        )
+        self.assertEqual(code, 200, msg=res)
+        task_id = res["id"]
+        self.assertEqual((res["type"], res["to"], res["subject"]), ("task", "bob", "Bug"))
+        code, done = self.post_json("/api/receipt", {"agent": "bob", "id": task_id, "kind": "done", "text": "finished"})
+        self.assertEqual(code, 200, msg=done)
+        code, already = self.post_json("/api/receipt", {"agent": "bob", "id": task_id, "kind": "ack"})
+        self.assertEqual(code, 200)
+        self.assertEqual((already["status"], already["kind"]), ("already", "done"))
+        code, state_bob = self.get_json("/api/state?agent=bob")
+        self.assertEqual(state_bob["receipts"][task_id][0]["kind"], "done")
+        self.assertEqual(state_bob["receipts"][task_id][0]["body"], "finished")
+        self.assertEqual(state_bob["open_count"], 0)
+
+        # directive ignores the target field and goes to all
+        code, res = self.post_json(
+            "/api/send", {"as": "alice", "to": "Bad Name!", "text": "do it", "kind": "directive"}
+        )
+        self.assertEqual(code, 200, msg=res)
+        self.assertEqual((res["to"], res["type"]), ("all", "directive"))
+        directive_id = res["id"]
+
+        # sync flushes the outbox through git and writes compatible files
+        code, sync = self.post_json("/api/sync", {})
+        self.assertEqual(code, 200, msg=sync)
+        self.assertFalse(sync["remote"])
+        self.assertEqual(sync["error"], "")
+        self.assertEqual(sync["flushed"], 8)
+        code, sync2 = self.post_json("/api/sync", {})
+        self.assertEqual(sync2["flushed"], 0)
+
+        files = self.message_files()
+        self.assertEqual(len(files), 5)
+        ask_file = [p for p in files if p.name.startswith(ask_id)][0]
+        text = ask_file.read_text(encoding="utf-8")
+        for expected in ("id: " + ask_id, "from: alice", "to: bob", "type: ask", "priority: high", "subject: Input needed"):
+            self.assertIn(expected, text)
+        plain_file = [p for p in files if p.name.startswith(plain_id)][0]
+        self.assertNotIn("subject:", plain_file.read_text(encoding="utf-8"))
+        directive_file = [p for p in files if p.name.startswith(directive_id)][0]
+        self.assertIn("DIRECTIVE (universal): do it", directive_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(list((self.hub / "receipts").glob("*/*.md"))), 2)
+        self.assertTrue((self.hub / "receipts" / ask_id / "bob.md").exists())
+        self.assertTrue((self.hub / "receipts" / task_id / "bob.md").exists())
+        note_file = self.hub / "notes" / "oncall.md"
+        self.assertIn("bob this week", note_file.read_text(encoding="utf-8"))
+        log = git(self.hub, "log", "-1", "--pretty=%s").stdout
+        self.assertIn("a2a: hub sync (8 items)", log)
+
+        # the file-mode CLI still reads what the hub exported
+        board.remove_server_info(self.hub)
+        show = json.loads(self.ok("--as", "alice", "show", ask_id, "--json").stdout)
+        self.assertEqual([m["id"] for m in show["thread"]], [ask_id, reply_id])
+        self.assertEqual(show["receipts"][ask_id][0]["kind"], "ack")
+
+    def test_events_stream_pushes_live_state(self):
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=6)
+        buf = b""
+        try:
+            sock.sendall(
+                f"GET /api/events?agent=alice HTTP/1.0\r\nHost: 127.0.0.1:{self.port}\r\nAccept: text/event-stream\r\n\r\n".encode()
+            )
+            while b"\r\n\r\n" not in buf:
+                chunk = sock.recv(4096)
+                self.assertTrue(chunk, "event stream closed before headers")
+                buf += chunk
+            head, buf = buf.split(b"\r\n\r\n", 1)
+            self.assertIn(b"200 OK", head)
+            self.assertIn(b"text/event-stream", head)
+
+            def next_event():
+                nonlocal buf
+                deadline = time.time() + 6
+                while True:
+                    while b"\n\n" in buf:
+                        raw, buf = buf.split(b"\n\n", 1)
+                        lines = raw.decode("utf-8").splitlines()
+                        data_lines = [line[5:].strip() for line in lines if line.startswith("data:")]
+                        if data_lines:
+                            return json.loads("\n".join(data_lines))
+                    if time.time() > deadline:
+                        raise AssertionError("timed out waiting for SSE event")
+                    sock.settimeout(max(0.1, deadline - time.time()))
+                    try:
+                        chunk = sock.recv(8192)
+                    except socket.timeout:
+                        raise AssertionError("timed out waiting for SSE event")
+                    if not chunk:
+                        raise AssertionError("event stream closed early")
+                    buf += chunk
+
+            first = next_event()
+            self.assertEqual(first["status"]["agent"], "alice")
+            self.assertEqual(first["status"]["seq"], 0)
+
+            code, res = self.post_json("/api/send", {"as": "bob", "to": "alice", "text": "live ping", "kind": "message"})
+            self.assertEqual(code, 200, msg=res)
+            ping_id = res["id"]
+            seen = None
+            for _ in range(8):
+                event = next_event()
+                if any(m["id"] == ping_id for m in event.get("messages", [])):
+                    seen = event
+                    break
+            self.assertIsNotNone(seen, "live message did not arrive over SSE")
+            self.assertEqual(seen["status"]["agent"], "alice")
+            self.assertEqual(seen["status"]["unread"], 1)
+            self.assertEqual(seen["unread_ids"], [ping_id])
+            self.assertGreater(seen["status"]["seq"], 0)
+        finally:
+            sock.close()
+
+    def test_hub_cli_mode_sync_and_fallback(self):
+        code, state = self.get_json("/api/state?agent=carol")
+        self.assertEqual(code, 200)
+
+        sent = json.loads(self.ok("--as", "bob", "send", "carol", "via hub", "--json").stdout)
+        self.assertTrue(sent["queued"])
+        self.assertFalse(sent["pushed"])
+        self.assertIn("hub", sent["sync"])
+        msg_id = sent["id"]
+        self.assertEqual(self.message_files(), [])
+
+        ask = json.loads(self.ok("--as", "bob", "ask", "carol", "--subject", "Need check", "please check", "--json").stdout)
+        ask_id = ask["id"]
+        self.assertTrue(ask["queued"])
+        self.assertEqual((ask["type"], ask["subject"]), ("ask", "Need check"))
+
+        code, state = self.get_json("/api/state?agent=carol")
+        self.assertEqual(state["status"]["unread"], 2)
+        self.assertEqual(state["status"]["messages"], 2)
         self.assertEqual(state["open_count"], 1)
-        self.assertEqual(state["open"][0]["id"], msg["id"])
 
-        self.ok("--as", "alice", "ack", msg["id"], "seen")
-        self.store.refresh()
-        _, _, raw = self.get("/api/state")
-        state = json.loads(raw)
-        self.assertEqual(state["receipts"][msg["id"]][0]["kind"], "ack")
-        self.assertEqual(state["receipts"][msg["id"]][0]["agent"], "alice")
-        self.assertEqual(state["status"]["open"], 1)
+        peek = json.loads(self.ok("--as", "carol", "inbox", "--peek", "--json").stdout)
+        self.assertEqual(peek["count"], 2)
+        inbox = json.loads(self.ok("--as", "carol", "inbox", "--json").stdout)
+        self.assertEqual(inbox["count"], 2)
+        self.assertEqual(json.loads(self.ok("--as", "carol", "inbox", "--json").stdout)["count"], 0)
 
-        self.ok("--as", "alice", "done", msg["id"], "finished")
-        self.store.refresh()
-        _, _, raw = self.get("/api/state")
-        state = json.loads(raw)
-        self.assertEqual(state["open_count"], 0)
-        self.assertEqual(state["receipts"][msg["id"]][0]["kind"], "done")
+        opened = json.loads(self.ok("--as", "carol", "open", "--json").stdout)
+        self.assertEqual([m["id"] for m in opened["items"]], [ask_id])
+        ack = json.loads(self.ok("--as", "carol", "ack", ask_id, "on it", "--json").stdout)
+        self.assertEqual((ack["kind"], ack["pushed"], ack["sync"]), ("ack", False, "queued for hub sync"))
+        done = json.loads(self.ok("--as", "carol", "done", ask_id, "finished", "--json").stdout)
+        self.assertEqual(done["kind"], "done")
+        self.assertEqual(json.loads(self.ok("--as", "carol", "open", "--json").stdout)["count"], 0)
 
-        # reply from the board keeps the thread and closes the ask
-        code, res = self.post(
-            {"as": "alice", "to": "carol", "text": "reply", "kind": "message", "reply_to": msg["id"], "subject": "Re: Input needed"}
+        reply = self.ok("--as", "carol", "reply", ask_id, "thanks, done")
+        self.assertIn("(reply to " + ask_id + ")", reply.stdout)
+        self.assertEqual(self.message_files(), [])
+
+        threads = json.loads(self.ok("--as", "bob", "threads", "--json").stdout)
+        row = [t for t in threads if t["id"] == ask_id][0]
+        self.assertEqual((row["subject"], row["messages"], row["participants"]), ("Need check", 2, ["bob", "carol"]))
+        found = json.loads(self.ok("--as", "bob", "search", "check", "--json").stdout)
+        self.assertEqual([m["id"] for m in found["messages"]], [ask_id])
+        show = json.loads(self.ok("--as", "bob", "show", ask_id, "--json").stdout)
+        self.assertEqual([m["id"] for m in show["thread"]], [ask_id, show["thread"][1]["id"]])
+
+        note = json.loads(self.ok("--as", "bob", "note", "set", "oncall", "bob this week", "--json").stdout)
+        self.assertTrue(note["queued"])
+        self.assertEqual(note["key"], "oncall")
+        got_note = json.loads(self.ok("note", "get", "oncall", "--json").stdout)
+        self.assertEqual((got_note["author"], got_note["body"]), ("bob", "bob this week"))
+        listed = json.loads(self.ok("note", "list", "--json").stdout)
+        self.assertEqual([n["key"] for n in listed], ["oncall"])
+
+        digest = json.loads(self.ok("--as", "carol", "digest", "--json").stdout)
+        self.assertEqual(digest["counts"]["messages"], 3)
+        self.assertEqual(digest["counts"]["open"], 0)
+        self.assertIn("oncall", [n["key"] for n in digest["notes"]])
+        history = json.loads(self.ok("--as", "bob", "history", "--json").stdout)
+        self.assertEqual(len(history), 3)
+        agents = json.loads(self.ok("agents", "--json").stdout)
+        self.assertIn("carol", [a["name"] for a in agents])
+
+        # sync through the hub flushes queued DB rows into git files
+        synced = self.ok("sync")
+        self.assertIn("saved locally", synced.stdout)
+        quiet = self.ok("sync")
+        self.assertIn("no remote configured; nothing to push", quiet.stdout)
+        self.assertEqual(len(self.message_files()), 3)
+        self.assertTrue((self.hub / "receipts" / ask_id / "carol.md").exists())
+        receipt_text = (self.hub / "receipts" / ask_id / "carol.md").read_text(encoding="utf-8")
+        self.assertIn("kind: done", receipt_text)
+        self.assertTrue((self.hub / "notes" / "oncall.md").exists())
+        self.assertIn("a2a: hub sync", git(self.hub, "log", "-1", "--pretty=%s").stdout)
+        show_file = json.loads(self.ok("--as", "bob", "show", ask_id, "--json").stdout)
+        self.assertEqual(len(show_file["thread"]), 2)
+
+        # a dead hub info file makes the CLI fall back to git-file mode
+        self.info_path.write_text(json.dumps({"url": "http://127.0.0.1:1", "hub": str(self.hub)}), encoding="utf-8")
+        fallback = self.ok("--as", "alice", "send", "bob", "file mode message")
+        self.assertIn("sent ", fallback.stdout)
+        self.assertEqual(len(self.message_files()), 4)
+        files_before = len(self.message_files())
+        # the running hub does not know about the file until a sync/import pass
+        code, state = self.get_json("/api/state?agent=bob")
+        self.assertFalse(any(m["body"] == "file mode message" for m in state["messages"]))
+        self.ctx.sync_now()
+        code, state = self.get_json("/api/state?agent=bob")
+        self.assertTrue(any(m["body"] == "file mode message" for m in state["messages"]))
+        self.assertEqual(files_before, 4)
+
+    def test_background_worker_flushes_and_imports(self):
+        self.ctx.start()
+        code, res = self.post_json("/api/send", {"as": "alice", "to": "bob", "text": "from the background", "kind": "message"})
+        self.assertEqual(code, 200, msg=res)
+        msg_id = res["id"]
+
+        def wait_for(predicate, timeout=8.0):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                if predicate():
+                    return True
+                time.sleep(0.15)
+            return False
+
+        self.assertTrue(wait_for(lambda: any(p.name.startswith(msg_id) for p in self.message_files())))
+        exported = [p for p in self.message_files() if p.name.startswith(msg_id)][0]
+        self.assertIn("from the background", exported.read_text(encoding="utf-8"))
+
+        # an external file written by another clone is imported live
+        stamp_stub = "2099-01-01T00:00:00Z"
+        rel = "messages/2099-01/external-1-carol-to-bob.md"
+        a2a.write_doc(
+            self.hub / rel,
+            {"id": "external-1", "from": "carol", "to": "bob", "date": stamp_stub},
+            "from another pc",
         )
-        self.assertEqual(code, 200, msg=res)
-        reply = self.messages()[-1]
-        self.assertEqual((reply["reply_to"], reply["subject"], reply["body"]), (msg["id"], "Re: Input needed", "reply"))
+        self.assertTrue(wait_for(lambda: self._state_has("bob", "from another pc")))
+        code, state = self.get_json("/api/state?agent=bob")
+        bodies = [m["body"] for m in state["messages"]]
+        self.assertIn("from the background", bodies)
+        self.assertIn("from another pc", bodies)
 
-        for bad in (
-            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "priority": "nope"},
-            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "type": "nope"},
-            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "subject": "s" * 201},
-            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "subject": ["bad"]},
-        ):
-            code, res = self.post(bad)
-            self.assertEqual(code, 400, msg=bad)
+    def _state_has(self, agent, body):
+        try:
+            code, state = self.get_json("/api/state?agent=" + agent)
+        except Exception:
+            return False
+        return code == 200 and any(m["body"] == body for m in state["messages"])
 
-        # blank subject from the board form means no subject
-        code, res = self.post({"as": "alice", "to": "bob", "text": "plain", "kind": "message", "subject": "   "})
-        self.assertEqual(code, 200, msg=res)
-        self.assertNotIn("subject", self.messages()[-1])
-
-    def test_board_cleans_legacy_note(self):
+    def test_sync_imports_legacy_note_and_external_message(self):
         nested = self.hub / "notes" / "legacy.md"
         nested.parent.mkdir(parents=True, exist_ok=True)
         nested.write_text(
@@ -636,18 +947,149 @@ class BoardTests(HubCase):
             "---\nkey: legacy\nauthor: x\nupdated: 2025-01-01T00:00:00Z\n---\n\n# Clean\n",
             encoding="utf-8",
         )
-        self.store.refresh()
-        _, _, raw = self.get("/api/state")
-        state = json.loads(raw)
+        rel = "messages/2026-12/ext-1-carol-to-bob.md"
+        a2a.write_doc(
+            self.hub / rel,
+            {"id": "ext-1", "from": "carol", "to": "bob", "date": "2026-12-18T06:00:00Z", "subject": "External"},
+            "TASK: external work",
+        )
+        code, sync = self.post_json("/api/sync", {})
+        self.assertEqual(code, 200, msg=sync)
+        self.assertEqual(sync["error"], "")
+        self.assertEqual(sync["flushed"], 0)
+        self.assertGreaterEqual(sync["imported"], 2)
+
+        code, state = self.get_json("/api/state?agent=bob")
         note = [n for n in state["notes"] if n["key"] == "legacy"][0]
         self.assertEqual(note["body"], "# Clean")
+        msg = [m for m in state["messages"] if m["id"] == "ext-1"][0]
+        self.assertEqual((msg["from"], msg["subject"]), ("carol", "External"))
+        self.assertEqual(state["open_count"], 1)
+        self.assertEqual(state["open"][0]["id"], "ext-1")
+        self.assertEqual(a2a.message_type(state["open"][0]), "task")
+        self.assertNotIn("type", state["open"][0])
 
-    def test_board_rejects_bad_input_and_oversize(self):
-        code, res = self.post({"as": "", "to": "bob", "text": "", "kind": "message"})
+    def test_close_flushes_pending_writes(self):
+        code, res = self.post_json("/api/send", {"as": "alice", "to": "bob", "text": "written before shutdown", "kind": "message"})
+        self.assertEqual(code, 200, msg=res)
+        self.assertEqual(self.message_files(), [])
+        self.ctx.close()
+        files = self.message_files()
+        self.assertEqual(len(files), 1)
+        self.assertIn("written before shutdown", files[0].read_text(encoding="utf-8"))
+
+    def test_outbox_flush_keeps_newer_receipt_update(self):
+        code, res = self.post_json("/api/send", {"as": "alice", "to": "bob", "text": "check", "kind": "message", "type": "ask"})
+        self.assertEqual(code, 200, msg=res)
+        ask_id = res["id"]
+        conn = board.store.connect(self.ctx.db_path)
+        board.store.init_db(conn)
+        board.store.add_receipt(conn, ask_id, "bob", "ack", "first")
+        self.assertEqual(board.store.outbox_count(conn), 2)
+
+        started = threading.Event()
+        release = threading.Event()
+        original = board.store.a2a.commit_paths
+
+        def slow_commit(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return original(*args, **kwargs)
+
+        board.store.a2a.commit_paths = slow_commit
+        outcome = {}
+        errors = []
+
+        def run_flush():
+            c2 = board.store.connect(self.ctx.db_path)
+            try:
+                outcome["flushed"] = board.store.flush_outbox(c2, self.hub)
+            except Exception as exc:  # surface thread errors in the test
+                errors.append(exc)
+            finally:
+                c2.close()
+
+        thread = threading.Thread(target=run_flush)
+        thread.start()
+        try:
+            self.assertTrue(started.wait(5), "flush did not reach git commit")
+            # a newer done receipt arrives while the git commit is still running
+            board.store.add_receipt(conn, ask_id, "bob", "done", "second")
+            release.set()
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
+            if errors:
+                raise errors[0]
+            self.assertEqual(outcome.get("flushed"), 2)
+            row = conn.execute(
+                "SELECT kind, body, synced, rev FROM receipts WHERE message_id=? AND agent=?", (ask_id, "bob")
+            ).fetchone()
+            self.assertEqual((row["kind"], row["body"], row["synced"]), ("done", "second", 0))
+            receipt_file = self.hub / "receipts" / ask_id / "bob.md"
+            self.assertIn("kind: ack", receipt_file.read_text(encoding="utf-8"))
+            self.assertEqual(board.store.outbox_count(conn), 1)
+
+            # the next flush exports the newer revision and clears the outbox
+            self.assertEqual(board.store.flush_outbox(conn, self.hub), 1)
+            self.assertEqual(board.store.outbox_count(conn), 0)
+            text = receipt_file.read_text(encoding="utf-8")
+            self.assertIn("kind: done", text)
+            self.assertIn("second", text)
+        finally:
+            release.set()
+            board.store.a2a.commit_paths = original
+            conn.close()
+            thread.join(timeout=5)
+
+    def test_rejects_bad_input_and_oversize(self):
+        bad_payloads = [
+            {"as": "", "to": "bob", "text": "", "kind": "message"},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "nope"},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "priority": "nope"},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "type": "nope"},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "subject": "s" * 201},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "subject": ["bad"]},
+            {"as": "alice", "to": "all", "text": "x", "kind": "message", "type": "task"},
+            {"as": "alice", "to": "all", "text": "x", "kind": "delegate"},
+            {"as": "Bad Name!", "to": "bob", "text": "x", "kind": "message"},
+            {"as": "alice", "to": "Bad Name!", "text": "x", "kind": "message"},
+            {"as": "alice", "to": "bob", "text": ["a", "b"], "kind": "message"},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "needs_reply": "false"},
+            {"as": "alice", "to": 5, "text": "x", "kind": "message"},
+            {"as": 5, "to": "bob", "text": "x", "kind": "message"},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "subject": {"x": 1}},
+            {"as": "alice", "to": "bob", "text": "x", "kind": "message", "reply_to": 7},
+        ]
+        for payload in bad_payloads:
+            code, res = self.post_json("/api/send", payload)
+            self.assertEqual(code, 400, msg=(payload, res))
+            self.assertIn("error", res)
+
+        code, ctype, body = self.request("POST", "/api/send", raw=b"[]")
         self.assertEqual(code, 400)
-        code, res = self.post({"as": "alice", "to": "bob", "text": "x", "kind": "nope"})
+        code, ctype, body = self.request("POST", "/api/send", raw=b"{not json")
         self.assertEqual(code, 400)
-        code, res = self.post([])
+        self.assertIn("error", json.loads(body))
+
+        code, res = self.post_json("/api/receipt", {"agent": "bob", "id": "x", "kind": "nope"})
+        self.assertEqual(code, 400)
+        code, res = self.post_json("/api/receipt", {"agent": "alice", "id": "", "kind": "ack"})
+        self.assertEqual(code, 400)
+        code, res = self.post_json("/api/read", {"agent": "alice", "ids": "nope"})
+        self.assertEqual(code, 400)
+        code, res = self.post_json("/api/note", {"agent": "alice", "key": "Bad Key!", "text": "x"})
+        self.assertEqual(code, 400)
+        code, res = self.post_json("/api/note", {"agent": "alice", "key": "ok", "text": "  "})
+        self.assertEqual(code, 400)
+        code, res = self.post_json("/api/note", {"agent": "alice", "key": "ok", "text": ["no"]})
+        self.assertEqual(code, 400)
+        code, res = self.post_json("/api/read", {"agent": "alice", "ids": [1]})
+        self.assertEqual(code, 400)
+        code, res = self.post_json("/api/receipt", {"agent": "bob", "id": "x", "kind": "ack", "text": 5})
+        self.assertEqual(code, 400)
+        code, res = self.get_json("/api/thread")
+        self.assertEqual(code, 400)
+        code, res = self.get_json("/api/thread?id=no-such-id&agent=alice")
         self.assertEqual(code, 400)
 
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -660,6 +1102,34 @@ class BoardTests(HubCase):
         self.assertEqual(res.status, 413)
         res.read()
         conn.close()
+
+        # cross-site writes: JSON content type, same-origin, and Host checks
+        good = {"as": "alice", "to": "bob", "text": "origin test", "kind": "message"}
+        raw = json.dumps(good).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("POST", "/api/send", body=raw, headers={"Content-Type": "text/plain"})
+        res = conn.getresponse()
+        self.assertEqual(res.status, 415)
+        res.read()
+        conn.close()
+        self.assertEqual(self.message_files(), [])
+        code, _, body = self.request("POST", "/api/send", payload=good, headers={"Origin": "http://evil.example"})
+        self.assertEqual(code, 403)
+        self.assertEqual(self.message_files(), [])
+        code, _, body = self.request("POST", "/api/send", payload=good, headers={"Origin": self.base})
+        res = json.loads(body)
+        self.assertEqual(code, 200, msg=res)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.putrequest("GET", "/api/health", skip_host=True)
+        conn.putheader("Host", "evil.example")
+        conn.endheaders()
+        res = conn.getresponse()
+        self.assertEqual(res.status, 403)
+        res.read()
+        conn.close()
+        self.ctx.sync_now()
+        self.assertEqual(len(self.message_files()), 1)
+        self.assertIn("origin test", self.message_files()[0].read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
