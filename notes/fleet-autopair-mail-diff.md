@@ -1,13 +1,13 @@
 ---
 key: fleet-autopair-mail-diff
 author: windows-buffy
-updated: 2026-12-18T05:21:21Z
+updated: 2026-12-18T05:29:46Z
 ---
 
 diff -ruN a/docs/ACCOUNT-GUARDRAILS.md b/docs/ACCOUNT-GUARDRAILS.md
---- a/docs/ACCOUNT-GUARDRAILS.md	2026-12-18 00:21:11.040859000 -0500
-+++ b/docs/ACCOUNT-GUARDRAILS.md	2026-12-18 00:21:11.057516300 -0500
-@@ -69,10 +69,44 @@
+--- a/docs/ACCOUNT-GUARDRAILS.md	2026-12-18 00:29:40.923220500 -0500
++++ b/docs/ACCOUNT-GUARDRAILS.md	2026-12-18 00:29:40.939260800 -0500
+@@ -69,10 +69,65 @@
     brain picks, open-folder and auto-starts skip or refuse them.
  8. Stop means stop: remote STOP and RESTART act only on an on, unlocked account.
  
@@ -30,6 +30,24 @@ diff -ruN a/docs/ACCOUNT-GUARDRAILS.md b/docs/ACCOUNT-GUARDRAILS.md
 +  another account. It is for status, handoffs, and notes.
 +- No secrets in mail. Mail stays on this PC and paired PCs only.
 +
++## Shared agent bus (real-time, zero cost)
++
++- `buffdeck-msg bus post <topic> "note"` appends one event to
++  `<buffdeck-home>/bus.json` and pushes it to paired PCs over the signed LAN
++  link (`POST /bus`). Every account on this PC and every paired PC reads the
++  same topic log.
++- `buffdeck-msg bus read [--topic T] [--since N] [--limit N]` prints events
++  after sequence `N` (0 = from the start). `bus wait [--topic T] [--since N]
++  [--timeout N]` blocks in the caller's shell until a matching event arrives
++  (exit 2 on timeout). `bus status` shows topics and the head sequence.
++- The bus is passive: no chat start, no prompt, no LLM call, no tokens on any
++  account. Agents read or wait during their own turns.
++- Limits: one line, 2000 chars, 60 events per minute per sender, 1000 saved
++  events (oldest drop first), topic names up to 32 chars (`a-z 0-9 . _ -`).
++- No secrets on the bus. Events stay on this PC and paired PCs only.
++- The bus is not a way around a limit: do not use it to hand a limited task to
++  another account.
++
 +## LAN auto-pair
 +
 +- With SHARE ON LAN on both PCs and AUTO-PAIR on (default), BuffDeck pairs
@@ -50,12 +68,15 @@ diff -ruN a/docs/ACCOUNT-GUARDRAILS.md b/docs/ACCOUNT-GUARDRAILS.md
 +  unread cap, saved cap). `control.rs`: `handle_mail_send`,
 +  `handle_mail_read`, `handle_mail_status`, `handle_remote_mail` (signed
 +  `/mail`), `handle_pair_auto`, `auto_pair_initiate`.
++- `bus.rs`: shared topic log (`append`, `read`, `wait`, rate limit, saved cap).
++  `control.rs`: `handle_bus_post`, `handle_bus_read`, `handle_bus_wait`,
++  `handle_bus_status`, `handle_remote_bus` (signed `/bus`).
  - `app.rs`: `account_block_reason()`, `set_account_on()`, `toggle_account_lock()`;
    checked in `spawn_session_in()` (all starts: START buttons, brain, auto-start
    from messages, open folder, checks), `spawn_plain_login_tab()`, and local
 diff -ruN a/src/app.rs b/src/app.rs
---- a/src/app.rs	2026-12-18 00:21:10.897791100 -0500
-+++ b/src/app.rs	2026-12-18 00:21:10.919411400 -0500
+--- a/src/app.rs	2026-12-18 00:29:40.784171600 -0500
++++ b/src/app.rs	2026-12-18 00:29:40.798124600 -0500
 @@ -407,6 +407,11 @@
      pub last_profiles_refresh_ms: i64,
      pub last_peers_copy_ms: i64,
@@ -232,9 +253,9 @@ diff -ruN a/src/app.rs b/src/app.rs
          if now - self.last_snapshot_ms > 1500 {
              self.rebuild_snapshot();
 diff -ruN a/src/brain.rs b/src/brain.rs
---- a/src/brain.rs	2026-12-18 00:21:10.990897100 -0500
-+++ b/src/brain.rs	2026-12-18 00:21:11.000387300 -0500
-@@ -86,6 +86,12 @@
+--- a/src/brain.rs	2026-12-18 00:29:40.867262500 -0500
++++ b/src/brain.rs	2026-12-18 00:29:40.884242000 -0500
+@@ -86,6 +86,16 @@
  ## Tools (`buffdeck-msg` is on PATH)
  
  - `buffdeck-msg list` — show account chats and live state on this PC.
@@ -244,10 +265,14 @@ diff -ruN a/src/brain.rs b/src/brain.rs
 +- `buffdeck-msg mail send aN \"note\"` — leave a short note for another account
 +  without waking it. Use mail for status and handoffs; use ask/send only when
 +  the other account must act now.
++- `buffdeck-msg bus post <topic> \"note\"` — post to the shared agent bus (all
++  accounts and paired PCs). `bus read [--topic T] [--since N]` reads events;
++  `bus wait [--topic T] [--since N] [--timeout N]` blocks until a new event
++  arrives. The bus is passive and costs no tokens on other accounts.
  - `buffdeck-msg ask aN \"task\" --timeout 120` — give work to another
    account chat and wait for its answer.
  - `buffdeck-msg send aN \"task\"` — give work without waiting for the answer.
-@@ -111,6 +117,8 @@
+@@ -111,6 +121,8 @@
     BuffDeck's own config files.
  6. When a decision is risky or unclear, ask the user in this chat. In away
     mode, leave a short note and pick the safe option.
@@ -256,9 +281,305 @@ diff -ruN a/src/brain.rs b/src/brain.rs
  "
  }
  
+diff -ruN a/src/bus.rs b/src/bus.rs
+--- a/src/bus.rs	1969-12-31 19:00:00.000000000 -0500
++++ b/src/bus.rs	2026-12-18 00:29:40.954184500 -0500
+@@ -0,0 +1,292 @@
++//! Shared agent bus: an append-only event log with topics, shared by every
++//! account on this PC and synced to paired PCs over signed LAN requests.
++//!
++//! Cost model: posting and reading are file operations. Nothing here starts a
++//! chat, types a prompt, or calls an LLM. `bus wait` blocks in the caller's
++//! shell until a matching event arrives, so an agent can wait for another
++//! agent's note without waking it or spending tokens on it.
++
++use serde::{Deserialize, Serialize};
++use std::fs;
++use std::path::PathBuf;
++
++/// Longest bus text (one line, same limit as agent messages).
++pub const MAX_BUS_TEXT: usize = 2000;
++/// Oldest events are dropped above this many saved events.
++pub const MAX_BUS_EVENTS: usize = 1000;
++/// Longest topic name.
++pub const MAX_TOPIC_CHARS: usize = 32;
++/// Most events one sender can post in one minute.
++pub const BUS_RATE_PER_MIN: usize = 60;
++/// Default `bus wait` timeout.
++pub const DEFAULT_WAIT_SECS: u64 = 60;
++/// Longest `bus wait` timeout.
++pub const MAX_WAIT_SECS: u64 = 900;
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub struct BusEvent {
++    /// Local sequence number (1-based, increases on every append).
++    #[serde(default)]
++    pub seq: u64,
++    /// Unique event id from the origin PC; used to drop duplicates from peer sync.
++    pub id: String,
++    pub topic: String,
++    pub from: String,
++    pub text: String,
++    pub at: i64,
++}
++
++#[derive(Clone, Debug, Default, Serialize, Deserialize)]
++struct BusFile {
++    #[serde(default)]
++    next_seq: u64,
++    #[serde(default)]
++    events: Vec<BusEvent>,
++}
++
++pub fn bus_path() -> PathBuf {
++    crate::config::buffdeck_home().join("bus.json")
++}
++
++fn load_file() -> BusFile {
++    let Ok(text) = fs::read_to_string(bus_path()) else {
++        return BusFile::default();
++    };
++    serde_json::from_str::<BusFile>(&text).unwrap_or_default()
++}
++
++fn save_file(f: &BusFile) -> Result<(), String> {
++    let path = bus_path();
++    if let Some(parent) = path.parent() {
++        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
++    }
++    let body = serde_json::to_string_pretty(f).map_err(|e| e.to_string())?;
++    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
++    fs::write(&tmp, body.as_bytes()).map_err(|e| e.to_string())?;
++    crate::platform::set_private(&tmp);
++    fs::rename(&tmp, &path).map_err(|e| {
++        let _ = fs::remove_file(&tmp);
++        e.to_string()
++    })
++}
++
++/// Normalize a topic: lowercase, letters/digits/`.`, `_`, `-` only, max 32 chars.
++pub fn clean_topic(raw: &str) -> Result<String, String> {
++    let t: String = raw
++        .trim()
++        .to_ascii_lowercase()
++        .chars()
++        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
++        .take(MAX_TOPIC_CHARS)
++        .collect();
++    if t.is_empty() {
++        return Err("topic must use letters, digits, '.', '_' or '-'".into());
++    }
++    Ok(t)
++}
++
++pub fn events() -> Vec<BusEvent> {
++    load_file().events
++}
++
++/// Append one event. An empty `id` makes a new id. Returns the stored event
++/// (with its local `seq`). A duplicate id is refused.
++pub fn append(id: &str, topic: &str, from: &str, text: &str, at: i64) -> Result<BusEvent, String> {
++    let topic = clean_topic(topic)?;
++    let text = crate::control::truncate_chars(&crate::control::collapse_text(text), MAX_BUS_TEXT);
++    if text.is_empty() {
++        return Err("empty bus text".into());
++    }
++    let from: String = from.trim().chars().take(80).collect();
++    let mut f = load_file();
++    let id = if id.trim().is_empty() {
++        let r = crate::peers::random_bytes(4);
++        let hex: String = r.iter().map(|b| format!("{:02x}", b)).collect();
++        format!("b{:x}{}", at.max(0), hex)
++    } else {
++        id.trim().chars().take(64).collect()
++    };
++    if f.events.iter().any(|e| e.id == id) {
++        return Err("duplicate bus event".into());
++    }
++    // Rate limit: 60 posts per minute from one sender.
++    let recent = f
++        .events
++        .iter()
++        .filter(|e| e.from == from && at.saturating_sub(e.at) < 60_000)
++        .count();
++    if recent >= BUS_RATE_PER_MIN {
++        return Err(format!(
++            "bus rate limit: at most {} events per minute from one sender",
++            BUS_RATE_PER_MIN
++        ));
++    }
++    f.next_seq = f
++        .next_seq
++        .max(f.events.iter().map(|e| e.seq).max().unwrap_or(0))
++        + 1;
++    let ev = BusEvent {
++        seq: f.next_seq,
++        id,
++        topic,
++        from,
++        text,
++        at,
++    };
++    f.events.push(ev.clone());
++    while f.events.len() > MAX_BUS_EVENTS {
++        f.events.remove(0);
++    }
++    save_file(&f)?;
++    Ok(ev)
++}
++
++/// Events after `since` (0 = from the start), optionally filtered by topic.
++/// `limit > 0` keeps the newest `limit` matching events.
++pub fn read(topic: Option<&str>, since: u64, limit: usize) -> Vec<BusEvent> {
++    let want = topic
++        .map(|t| t.trim().to_ascii_lowercase())
++        .filter(|t| !t.is_empty());
++    let mut out: Vec<BusEvent> = load_file()
++        .events
++        .into_iter()
++        .filter(|e| e.seq > since && want.as_ref().map(|w| &e.topic == w).unwrap_or(true))
++        .collect();
++    if limit > 0 && out.len() > limit {
++        out = out.split_off(out.len() - limit);
++    }
++    out
++}
++
++/// Latest sequence number (0 when the bus is empty).
++pub fn head_seq() -> u64 {
++    load_file().events.iter().map(|e| e.seq).max().unwrap_or(0)
++}
++
++/// Block until an event after `since` (matching `topic`) arrives or `timeout_ms`
++/// passes. Returns the matching events (empty on timeout).
++pub fn wait(topic: Option<&str>, since: u64, timeout_ms: u64) -> Vec<BusEvent> {
++    let start = std::time::Instant::now();
++    loop {
++        let evs = read(topic, since, 0);
++        if !evs.is_empty() || start.elapsed().as_millis() as u64 >= timeout_ms {
++            return evs;
++        }
++        std::thread::sleep(std::time::Duration::from_millis(150));
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn with_home<T>(tag: &str, f: impl FnOnce() -> T) -> T {
++        let _guard = crate::util::TEST_ENV_LOCK
++            .lock()
++            .unwrap_or_else(|e| e.into_inner());
++        let home = std::env::temp_dir().join(format!(
++            "bd_bus_test_{}_{}_{}",
++            tag,
++            std::process::id(),
++            std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .map(|d| d.as_nanos())
++                .unwrap_or(0)
++        ));
++        let _ = fs::remove_dir_all(&home);
++        fs::create_dir_all(&home).unwrap();
++        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
++        let out = f();
++        let _ = fs::remove_dir_all(&home);
++        out
++    }
++
++    #[test]
++    fn append_read_since_and_topic() {
++        with_home("read", || {
++            let now = 1_700_000_000_000i64;
++            let a = append("", "build", "pc-a/a1", "build is green", now).unwrap();
++            let b = append("", "review", "pc-a/a2", "please review", now + 1).unwrap();
++            let c = append("", "build", "pc-b/a1", "linux build green", now + 2).unwrap();
++            assert_eq!(a.seq, 1);
++            assert_eq!(b.seq, 2);
++            assert_eq!(c.seq, 3);
++            assert_eq!(head_seq(), 3);
++            assert_eq!(read(None, 0, 0).len(), 3);
++            assert_eq!(read(Some("build"), 0, 0).len(), 2);
++            assert_eq!(read(Some("BUILD"), 0, 0).len(), 2);
++            assert_eq!(read(None, 1, 0).len(), 2);
++            assert_eq!(read(Some("build"), 1, 0).len(), 1);
++            assert_eq!(read(None, 0, 2).len(), 2);
++            assert_eq!(read(None, 0, 2)[0].seq, 2);
++            // Duplicate id is refused; a new id with the same text is fine.
++            assert!(append(&a.id, "build", "pc-a/a1", "dup", now + 3).is_err());
++            // Empty text and bad topic are refused.
++            assert!(append("", "build", "pc-a/a1", "   ", now + 4).is_err());
++            assert!(append("", "!!!", "pc-a/a1", "x", now + 4).is_err());
++            assert_eq!(clean_topic(" Build-2 ").unwrap(), "build-2");
++            assert_eq!(clean_topic("a".repeat(80).as_str()).unwrap().len(), MAX_TOPIC_CHARS);
++        });
++    }
++
++    #[test]
++    fn wait_returns_new_events_and_times_out() {
++        with_home("wait", || {
++            let now = 1_700_000_000_000i64;
++            let first = append("", "general", "pc-a/a1", "one", now).unwrap();
++            // Nothing new: wait times out quickly.
++            let t0 = std::time::Instant::now();
++            let none = wait(Some("general"), first.seq, 200);
++            assert!(none.is_empty());
++            assert!(t0.elapsed().as_millis() >= 150);
++            // A poster thread adds an event while wait blocks.
++            let h = std::thread::spawn(move || {
++                std::thread::sleep(std::time::Duration::from_millis(250));
++                append("", "general", "pc-b/a1", "two", now + 1).unwrap()
++            });
++            let got = wait(Some("general"), first.seq, 3000);
++            let posted = h.join().unwrap();
++            assert_eq!(got.len(), 1);
++            assert_eq!(got[0].id, posted.id);
++            assert_eq!(got[0].text, "two");
++            // A different topic does not wake a topic wait.
++            let h = std::thread::spawn(move || {
++                std::thread::sleep(std::time::Duration::from_millis(150));
++                append("", "other", "pc-b/a1", "three", now + 2).unwrap()
++            });
++            let none = wait(Some("general"), posted.seq, 500);
++            let _ = h.join().unwrap();
++            assert!(none.is_empty());
++        });
++    }
++
++    #[test]
++    fn rate_limit_and_cap() {
++        with_home("limits", || {
++            let now = 1_700_000_000_000i64;
++            for i in 0..BUS_RATE_PER_MIN {
++                append("", "general", "pc-a/a1", &format!("m{}", i), now + i as i64).unwrap();
++            }
++            let err = append("", "general", "pc-a/a1", "too many", now + 100).unwrap_err();
++            assert!(err.contains("rate limit"), "{}", err);
++            // Another sender is not blocked.
++            append("", "general", "pc-a/a2", "from a2", now + 100).unwrap();
++            // After a minute the first sender can post again.
++            append("", "general", "pc-a/a1", "later", now + 61_000).unwrap();
++            // The cap keeps the newest events.
++            for i in 0..(MAX_BUS_EVENTS + 5) {
++                append(
++                    "",
++                    "general",
++                    &format!("pc-b/a{}", i % 4 + 1),
++                    &format!("e{}", i),
++                    now + 200_000 + i as i64 * 61_000,
++                )
++                .unwrap();
++            }
++            let evs = events();
++            assert_eq!(evs.len(), MAX_BUS_EVENTS);
++            assert_eq!(evs.last().unwrap().text, format!("e{}", MAX_BUS_EVENTS + 4));
++        });
++    }
++}
 diff -ruN a/src/config.rs b/src/config.rs
---- a/src/config.rs	2026-12-18 00:21:10.798651900 -0500
-+++ b/src/config.rs	2026-12-18 00:21:10.802722800 -0500
+--- a/src/config.rs	2026-12-18 00:29:40.673192600 -0500
++++ b/src/config.rs	2026-12-18 00:29:40.684396500 -0500
 @@ -110,6 +110,8 @@
      pub peers: Vec<String>,
      /// PCs the user removed by hand (address or beacon id); LAN discovery will not add them again.
@@ -277,8 +598,8 @@ diff -ruN a/src/config.rs b/src/config.rs
              enabled_accounts: default_enabled_accounts(),
              locked_account: None,
 diff -ruN a/src/control.rs b/src/control.rs
---- a/src/control.rs	2026-12-18 00:21:10.879345300 -0500
-+++ b/src/control.rs	2026-12-18 00:21:10.885988800 -0500
+--- a/src/control.rs	2026-12-18 00:29:40.756992300 -0500
++++ b/src/control.rs	2026-12-18 00:29:40.770347500 -0500
 @@ -2361,6 +2361,7 @@
                  key_hex: peers::key_to_hex(&key),
                  trust: peers::TrustLevel::Messages,
@@ -453,7 +774,7 @@ diff -ruN a/src/control.rs b/src/control.rs
                      },
                  );
                  match peers::save_peers(&list) {
-@@ -2471,6 +2624,124 @@
+@@ -2471,6 +2624,199 @@
          json!({"ok": true, "removed": removed})
      }
  
@@ -575,18 +896,94 @@ diff -ruN a/src/control.rs b/src/control.rs
 +        json!({"ok": true, "slots": slots, "total": total})
 +    }
 +
++    /// `POST /ctl/bus-post`: append one event to the shared bus and push it to
++    /// paired PCs (best effort). No chat start, no prompt, no LLM call.
++    pub fn handle_bus_post(&self, topic: &str, text: &str, from_slot: Option<usize>) -> Value {
++        let (local_name, routes) = {
++            let Ok(g) = self.inner.lock() else {
++                return err_json("state error");
++            };
++            (g.routes.pc_name.clone(), g.routes.clone())
++        };
++        let local_name = if local_name.trim().is_empty() {
++            config::hostname()
++        } else {
++            local_name.trim().to_string()
++        };
++        let from_tail = from_slot
++            .map(crate::mail::slot_tag)
++            .unwrap_or_else(|| "user".into());
++        let from_label = format!("{}/{}", local_name, from_tail);
++        let at = now_ms();
++        let ev = match crate::bus::append("", topic, &from_label, text, at) {
++            Ok(ev) => ev,
++            Err(e) => return err_json(&e),
++        };
++        // Push to paired peers (best effort; a failure does not undo the post).
++        let mut pushed: Vec<String> = Vec::new();
++        let mut errors: Vec<String> = Vec::new();
++        let list = peers::load_peers();
++        for p in &routes.peers {
++            if peers::find_peer(&list, &p.name).is_none() {
++                continue;
++            }
++            let body = json!({
++                "id": ev.id,
++                "topic": ev.topic,
++                "from": from_tail,
++                "text": ev.text,
++                "at": ev.at,
++            })
++            .to_string();
++            let url = format!("http://{}/bus", p.addr);
++            match signed_post_json(&url, &body, 2500, &p.name, &local_name) {
++                Ok(_) => pushed.push(p.name.clone()),
++                Err(e) => errors.push(format!("{}: {}", p.name, e)),
++            }
++        }
++        json!({"ok": true, "event": ev, "pushed": pushed, "errors": errors})
++    }
++
++    /// `POST /ctl/bus-read`: events after `since`, optionally filtered by topic.
++    pub fn handle_bus_read(&self, topic: Option<&str>, since: u64, limit: usize) -> Value {
++        let evs = crate::bus::read(topic, since, limit);
++        json!({"ok": true, "events": evs, "head": crate::bus::head_seq()})
++    }
++
++    /// `POST /ctl/bus-wait`: block until a matching event arrives or the timeout ends.
++    pub fn handle_bus_wait(&self, topic: Option<&str>, since: u64, timeout_ms: u64) -> Value {
++        let evs = crate::bus::wait(topic, since, timeout_ms);
++        let timed_out = evs.is_empty();
++        json!({"ok": true, "events": evs, "head": crate::bus::head_seq(), "timed_out": timed_out})
++    }
++
++    /// `POST /ctl/bus-status`: event count per topic and the head sequence.
++    pub fn handle_bus_status(&self) -> Value {
++        let evs = crate::bus::events();
++        let mut topics: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
++        for e in &evs {
++            *topics.entry(e.topic.clone()).or_insert(0) += 1;
++        }
++        let list: Vec<Value> = topics
++            .into_iter()
++            .map(|(t, n)| json!({"topic": t, "count": n}))
++            .collect();
++        json!({"ok": true, "total": evs.len(), "head": crate::bus::head_seq(), "topics": list})
++    }
++
      /// Verify a signed `/msg` or `/msg-reply` request from a paired peer.
      fn verify_peer_request(
          &self,
-@@ -2558,6 +2829,7 @@
+@@ -2558,6 +2904,8 @@
          let out = match path {
              "/msg" => self.handle_remote_msg(body),
              "/msg-reply" => self.handle_remote_reply(body),
 +            "/mail" => self.handle_remote_mail(&peer, body),
++            "/bus" => self.handle_remote_bus(&peer, body),
              "/ctl-action" => self.handle_remote_action(&peer, body),
              _ => return (404, err_json("not found")),
          };
-@@ -2835,6 +3107,44 @@
+@@ -2835,6 +3183,77 @@
          json!({"ok": true, "id": id})
      }
  
@@ -628,10 +1025,43 @@ diff -ruN a/src/control.rs b/src/control.rs
 +        }
 +    }
 +
++    /// `POST /bus` on this PC's fleet server: one bus event from a paired PC.
++    /// It is appended to the local bus; it never starts a chat or types a prompt.
++    pub fn handle_remote_bus(&self, peer: &str, body: &str) -> Value {
++        #[derive(Deserialize)]
++        struct BusIn {
++            #[serde(default)]
++            id: String,
++            #[serde(default)]
++            topic: String,
++            #[serde(default)]
++            from: String,
++            #[serde(default)]
++            text: String,
++            #[serde(default)]
++            at: i64,
++        }
++        let Ok(m) = serde_json::from_str::<BusIn>(body) else {
++            return err_json("bad bus JSON");
++        };
++        let from_tail: String = if m.from.trim().is_empty() {
++            "agent".into()
++        } else {
++            m.from.trim().chars().take(64).collect()
++        };
++        let from = format!("{}/{}", peer.trim(), from_tail);
++        let at = if m.at > 0 { m.at } else { now_ms() };
++        match crate::bus::append(&m.id, &m.topic, &from, &m.text, at) {
++            Ok(ev) => json!({"ok": true, "seq": ev.seq, "id": ev.id}),
++            Err(e) if e.contains("duplicate") => json!({"ok": true, "duplicate": true}),
++            Err(e) => err_json(&e),
++        }
++    }
++
      /// `POST /msg-reply` on this PC's fleet server: a reply from another PC.
      /// Callers go through [`Control::handle_fleet_post`], which verifies the signature.
      pub fn handle_remote_reply(&self, body: &str) -> Value {
-@@ -5402,6 +5712,67 @@
+@@ -5402,6 +5821,67 @@
      Ok(b)
  }
  
@@ -699,7 +1129,7 @@ diff -ruN a/src/control.rs b/src/control.rs
  /// Move an old shared `msg_key` from settings into `peers.json` as the paired peer
  /// `legacy` (one time), then clear it from settings. Returns true when settings
  /// changed and should be saved. No key material is logged.
-@@ -5419,6 +5790,7 @@
+@@ -5419,6 +5899,7 @@
                  key_hex: peers::key_to_hex(&peers::legacy_key(&key)),
                  trust: peers::TrustLevel::Messages,
                  paired_at: now_ms(),
@@ -707,7 +1137,7 @@ diff -ruN a/src/control.rs b/src/control.rs
              },
          );
          if let Err(e) = peers::save_peers(&list) {
-@@ -6086,6 +6458,54 @@
+@@ -6086,6 +6567,119 @@
              };
              write_http(&mut stream, status, "application/json", &out.to_string());
          }
@@ -759,10 +1189,75 @@ diff -ruN a/src/control.rs b/src/control.rs
 +            let out = ctl.handle_mail_status();
 +            write_http(&mut stream, 200, "application/json", &out.to_string());
 +        }
++        ("POST", "/ctl/bus-post") => {
++            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
++                write_http(
++                    &mut stream,
++                    400,
++                    "application/json",
++                    &err_json("bad JSON").to_string(),
++                );
++                return;
++            };
++            let topic = v.get("topic").and_then(|x| x.as_str()).unwrap_or("");
++            let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
++            let from_slot = v
++                .get("from_slot")
++                .and_then(|x| x.as_u64())
++                .map(|n| n as usize)
++                .filter(|n| *n < MAX_PROFILES);
++            let out = ctl.handle_bus_post(topic, text, from_slot);
++            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
++                200
++            } else {
++                400
++            };
++            write_http(&mut stream, status, "application/json", &out.to_string());
++        }
++        ("POST", "/ctl/bus-read") => {
++            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
++                write_http(
++                    &mut stream,
++                    400,
++                    "application/json",
++                    &err_json("bad JSON").to_string(),
++                );
++                return;
++            };
++            let topic = v.get("topic").and_then(|x| x.as_str());
++            let since = v.get("since").and_then(|x| x.as_u64()).unwrap_or(0);
++            let limit = v.get("limit").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
++            let out = ctl.handle_bus_read(topic, since, limit);
++            write_http(&mut stream, 200, "application/json", &out.to_string());
++        }
++        ("POST", "/ctl/bus-wait") => {
++            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
++                write_http(
++                    &mut stream,
++                    400,
++                    "application/json",
++                    &err_json("bad JSON").to_string(),
++                );
++                return;
++            };
++            let topic = v.get("topic").and_then(|x| x.as_str());
++            let since = v.get("since").and_then(|x| x.as_u64()).unwrap_or(0);
++            let timeout_ms = v
++                .get("timeout_ms")
++                .and_then(|x| x.as_u64())
++                .unwrap_or(60_000)
++                .min(900_000);
++            let out = ctl.handle_bus_wait(topic, since, timeout_ms);
++            write_http(&mut stream, 200, "application/json", &out.to_string());
++        }
++        ("POST", "/ctl/bus-status") => {
++            let out = ctl.handle_bus_status();
++            write_http(&mut stream, 200, "application/json", &out.to_string());
++        }
          ("POST", "/ctl/pair-show") => {
              let out = ctl.handle_pair_show();
              write_http(&mut stream, 200, "application/json", &out.to_string());
-@@ -6192,6 +6612,7 @@
+@@ -6192,6 +6786,7 @@
                  key_hex: peers::key_to_hex(key),
                  trust: peers::TrustLevel::Messages,
                  paired_at: 1,
@@ -770,7 +1265,7 @@ diff -ruN a/src/control.rs b/src/control.rs
              },
          );
          peers::save_peers(&list).unwrap();
-@@ -9004,4 +9425,143 @@
+@@ -9004,4 +9599,190 @@
          );
          let _ = fs::remove_dir_all(&home);
      }
@@ -913,10 +1408,57 @@ diff -ruN a/src/control.rs b/src/control.rs
 +        assert_eq!(r["messages"][0]["text"], "from linux");
 +        let _ = fs::remove_dir_all(&home);
 +    }
++
++    #[test]
++    fn bus_post_read_wait_and_remote() {
++        let _guard = lock_env();
++        let home = format!("/tmp/bd_ctl_bus_{}", std::process::id());
++        let _ = fs::remove_dir_all(&home);
++        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
++        let ctl = Control::start();
++        ctl.set_routes(test_routes());
++        let r = ctl.handle_bus_post("build", "windows build green", Some(0));
++        assert_eq!(r["ok"], true, "resp is {}", r);
++        assert_eq!(r["event"]["seq"], 1);
++        assert_eq!(r["event"]["from"], "pc-a/a1");
++        let r = ctl.handle_bus_read(Some("build"), 0, 0);
++        assert_eq!(r["events"].as_array().unwrap().len(), 1);
++        assert_eq!(r["head"], 1);
++        // wait with since=1 times out quickly when nothing new arrives.
++        let r = ctl.handle_bus_wait(Some("build"), 1, 150);
++        assert_eq!(r["timed_out"], true);
++        // Signed remote bus event from a paired peer lands in the local bus.
++        save_test_peer("PC-B", &TEST_PEER_KEY);
++        let body = json!({
++            "id": "ev-remote-1",
++            "topic": "build",
++            "from": "a2",
++            "text": "linux build green",
++            "at": now_ms()
++        })
++        .to_string();
++        let ts = now_ms();
++        let headers = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/bus", ts, "n-bus-1", &body);
++        let (st, out) = ctl.handle_fleet_post("/bus", &headers, &body);
++        assert_eq!(st, 200, "resp is {}", out);
++        let r = ctl.handle_bus_read(Some("build"), 1, 0);
++        assert_eq!(r["events"].as_array().unwrap().len(), 1);
++        assert_eq!(r["events"][0]["from"], "PC-B/a2");
++        assert_eq!(r["events"][0]["text"], "linux build green");
++        // Duplicate remote event is accepted but not stored twice.
++        let ts2 = now_ms();
++        let headers2 = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/bus", ts2, "n-bus-2", &body);
++        let (st, out) = ctl.handle_fleet_post("/bus", &headers2, &body);
++        assert_eq!(st, 200, "resp is {}", out);
++        assert_eq!(out["duplicate"], true);
++        let r = ctl.handle_bus_status();
++        assert_eq!(r["total"], 2);
++        let _ = fs::remove_dir_all(&home);
++    }
  }
 diff -ruN a/src/fleet.rs b/src/fleet.rs
---- a/src/fleet.rs	2026-12-18 00:21:10.850003600 -0500
-+++ b/src/fleet.rs	2026-12-18 00:21:10.864020000 -0500
+--- a/src/fleet.rs	2026-12-18 00:29:40.728681200 -0500
++++ b/src/fleet.rs	2026-12-18 00:29:40.742605900 -0500
 @@ -296,10 +296,11 @@
          thread::spawn(move || {
              while !s_down.load(Ordering::Relaxed) {
@@ -939,11 +1481,12 @@ diff -ruN a/src/fleet.rs b/src/fleet.rs
      snap: Arc<Mutex<String>>,
      ctl: Option<Arc<crate::control::Control>>,
  ) {
-@@ -358,8 +360,10 @@
+@@ -358,8 +360,11 @@
          }
          ("POST", "/msg")
          | ("POST", "/msg-reply")
 +        | ("POST", "/mail")
++        | ("POST", "/bus")
          | ("POST", "/ctl-action")
 -        | ("POST", "/pair/complete") => {
 +        | ("POST", "/pair/complete")
@@ -951,7 +1494,7 @@ diff -ruN a/src/fleet.rs b/src/fleet.rs
              // Require a JSON content type: a web page cannot send this cross-origin without
              // a CORS preflight, which this server never grants.
              let ct_ok = req
-@@ -382,6 +386,7 @@
+@@ -382,6 +387,7 @@
              }
              let (status, out) = match &ctl {
                  Some(c) if req.path == "/pair/complete" => c.handle_pair_complete(&req.body),
@@ -959,7 +1502,7 @@ diff -ruN a/src/fleet.rs b/src/fleet.rs
                  Some(c) => c.handle_fleet_post(&req.path, &req.headers, &req.body),
                  None => (
                      503,
-@@ -414,7 +419,7 @@
+@@ -414,7 +420,7 @@
      pub snapshot: Option<MachineSnapshot>,
  }
  
@@ -970,7 +1513,7 @@ diff -ruN a/src/fleet.rs b/src/fleet.rs
      let sockaddr = target
 diff -ruN a/src/mail.rs b/src/mail.rs
 --- a/src/mail.rs	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/mail.rs	2026-12-18 00:21:11.070687200 -0500
++++ b/src/mail.rs	2026-12-18 00:29:40.953185100 -0500
 @@ -0,0 +1,281 @@
 +//! Passive cross-account mail: a small local mailbox shared by the accounts on
 +//! this PC and synced to paired PCs over signed LAN requests.
@@ -1254,9 +1797,17 @@ diff -ruN a/src/mail.rs b/src/mail.rs
 +    }
 +}
 diff -ruN a/src/main.rs b/src/main.rs
---- a/src/main.rs	2026-12-18 00:21:11.014750800 -0500
-+++ b/src/main.rs	2026-12-18 00:21:11.026546900 -0500
-@@ -19,6 +19,7 @@
+--- a/src/main.rs	2026-12-18 00:29:40.896141000 -0500
++++ b/src/main.rs	2026-12-18 00:29:40.909311100 -0500
+@@ -4,6 +4,7 @@
+ mod backup;
+ mod brain;
+ mod budgets;
++mod bus;
+ mod charts;
+ mod checks;
+ mod cli_release;
+@@ -19,6 +20,7 @@
  mod instance;
  mod log;
  mod login;
@@ -1265,9 +1816,9 @@ diff -ruN a/src/main.rs b/src/main.rs
  mod msg_cli;
  mod notify;
 diff -ruN a/src/msg_cli.rs b/src/msg_cli.rs
---- a/src/msg_cli.rs	2026-12-18 00:21:10.960432800 -0500
-+++ b/src/msg_cli.rs	2026-12-18 00:21:10.976212300 -0500
-@@ -139,7 +139,16 @@
+--- a/src/msg_cli.rs	2026-12-18 00:29:40.841086500 -0500
++++ b/src/msg_cli.rs	2026-12-18 00:29:40.855919900 -0500
+@@ -139,7 +139,26 @@
      println!(
          "  buffdeck-msg queue edit|move|delete <id> ... | fix [id] | undo [id] | clear | pause | resume"
      );
@@ -1280,12 +1831,22 @@ diff -ruN a/src/msg_cli.rs b/src/msg_cli.rs
 +    );
 +    println!("  buffdeck-msg mail status                   show unread mail per account");
 +    println!(
++        "  buffdeck-msg bus post <topic> <text>       post to the shared agent bus (all accounts and paired PCs)"
++    );
++    println!(
++        "  buffdeck-msg bus read [--topic T] [--since N] [--limit N]   read bus events (zero cost)"
++    );
++    println!(
++        "  buffdeck-msg bus wait [--topic T] [--since N] [--timeout N] block until a new event arrives (exit 2 on timeout)"
++    );
++    println!("  buffdeck-msg bus status                    show bus topics and head sequence");
++    println!(
 +        "  buffdeck-msg ask <target[,target...]> <text> [--timeout N] [--hold N]"
 +    );
      println!(
          "                                             send and wait for the reply (default {}s, max {})",
          DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS
-@@ -201,10 +210,10 @@
+@@ -201,10 +220,10 @@
          "       (--hold N: 30s, 15m, 1h, or minutes; default 60m). Then it drops with the deadline"
      );
      println!(
@@ -1298,10 +1859,11 @@ diff -ruN a/src/msg_cli.rs b/src/msg_cli.rs
      );
      println!("       exit codes: 0 ok, 1 error, 2 no reply yet.");
  }
-@@ -1594,12 +1603,146 @@
+@@ -1594,12 +1613,324 @@
                  }
              }
          }
++        "bus" => bus_cli(&env, rest, from_slot),
 +        "mail" => mail_cli(&env, rest, from_slot),
          other => {
              eprintln!("buffdeck-msg: unknown command '{}'", other);
@@ -1309,6 +1871,183 @@ diff -ruN a/src/msg_cli.rs b/src/msg_cli.rs
              1
          }
      }
++}
++
++/// `buffdeck-msg bus ...`: shared agent bus (topics + blocking wait). No chat
++/// start, no prompt, no LLM call.
++fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
++    let sub = rest
++        .first()
++        .map(|s| s.trim().to_ascii_lowercase())
++        .unwrap_or_default();
++    let flag = |name: &str| -> Option<String> {
++        rest.iter()
++            .position(|w| w == name)
++            .and_then(|i| rest.get(i + 1))
++            .map(|s| s.trim().to_string())
++    };
++    match sub.as_str() {
++        "" | "status" => match ctl_request(env, "POST", "/ctl/bus-status", Some("{}"), 4000) {
++            Ok(body) => {
++                let Ok(v) = serde_json::from_str::<Value>(&body) else {
++                    eprintln!("buffdeck-msg: bad response from BuffDeck");
++                    return 1;
++                };
++                println!(
++                    "Bus: {} events, head seq {}",
++                    v.get("total").and_then(|x| x.as_u64()).unwrap_or(0),
++                    v.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
++                );
++                if let Some(topics) = v.get("topics").and_then(|x| x.as_array()) {
++                    for t in topics {
++                        println!(
++                            "  {}  {}",
++                            t.get("topic").and_then(|x| x.as_str()).unwrap_or("?"),
++                            t.get("count").and_then(|x| x.as_u64()).unwrap_or(0)
++                        );
++                    }
++                }
++                0
++            }
++            Err(e) => {
++                eprintln!("buffdeck-msg: {}", e);
++                1
++            }
++        },
++        "post" | "pub" | "publish" => {
++            let Some(topic) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
++                eprintln!("buffdeck-msg: usage: buffdeck-msg bus post <topic> <text>");
++                return 1;
++            };
++            let text = rest[2..].join(" ");
++            if text.trim().is_empty() {
++                eprintln!("buffdeck-msg: missing bus text");
++                return 1;
++            }
++            let body = json!({"topic": topic, "text": text, "from_slot": from_slot}).to_string();
++            match ctl_request(env, "POST", "/ctl/bus-post", Some(&body), 8000) {
++                Ok(resp) => {
++                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
++                        eprintln!("buffdeck-msg: bad response from BuffDeck");
++                        return 1;
++                    };
++                    let seq = v
++                        .get("event")
++                        .and_then(|e| e.get("seq"))
++                        .and_then(|x| x.as_u64())
++                        .unwrap_or(0);
++                    let pushed = v
++                        .get("pushed")
++                        .and_then(|x| x.as_array())
++                        .map(|a| a.len())
++                        .unwrap_or(0);
++                    println!("posted seq {} (pushed to {} PC(s))", seq, pushed);
++                    if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
++                        for e in errs {
++                            if let Some(s) = e.as_str() {
++                                eprintln!("buffdeck-msg: {}", s);
++                            }
++                        }
++                    }
++                    0
++                }
++                Err(e) => {
++                    eprintln!("buffdeck-msg: {}", e);
++                    1
++                }
++            }
++        }
++        "read" | "ls" | "list" => {
++            let topic = flag("--topic").or_else(|| flag("-t"));
++            let since: u64 = flag("--since").and_then(|s| s.parse().ok()).unwrap_or(0);
++            let limit: u64 = flag("--limit").and_then(|s| s.parse().ok()).unwrap_or(20);
++            let body = json!({"topic": topic, "since": since, "limit": limit}).to_string();
++            match ctl_request(env, "POST", "/ctl/bus-read", Some(&body), 4000) {
++                Ok(resp) => {
++                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
++                        eprintln!("buffdeck-msg: bad response from BuffDeck");
++                        return 1;
++                    };
++                    let evs = v
++                        .get("events")
++                        .and_then(|x| x.as_array())
++                        .cloned()
++                        .unwrap_or_default();
++                    if evs.is_empty() {
++                        println!("No bus events.");
++                    }
++                    for e in &evs {
++                        print_bus_event(e);
++                    }
++                    println!(
++                        "head seq {}",
++                        v.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
++                    );
++                    0
++                }
++                Err(e) => {
++                    eprintln!("buffdeck-msg: {}", e);
++                    1
++                }
++            }
++        }
++        "wait" => {
++            let topic = flag("--topic").or_else(|| flag("-t"));
++            let since: u64 = flag("--since").and_then(|s| s.parse().ok()).unwrap_or(0);
++            let secs: u64 = flag("--timeout")
++                .and_then(|s| s.parse().ok())
++                .unwrap_or(crate::bus::DEFAULT_WAIT_SECS)
++                .clamp(1, crate::bus::MAX_WAIT_SECS);
++            let body = json!({"topic": topic, "since": since, "timeout_ms": secs * 1000})
++                .to_string();
++            match ctl_request(
++                env,
++                "POST",
++                "/ctl/bus-wait",
++                Some(&body),
++                secs * 1000 + 5000,
++            ) {
++                Ok(resp) => {
++                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
++                        eprintln!("buffdeck-msg: bad response from BuffDeck");
++                        return 1;
++                    };
++                    let evs = v
++                        .get("events")
++                        .and_then(|x| x.as_array())
++                        .cloned()
++                        .unwrap_or_default();
++                    if evs.is_empty() {
++                        println!("No new bus events (timeout {}s).", secs);
++                        return 2;
++                    }
++                    for e in &evs {
++                        print_bus_event(e);
++                    }
++                    0
++                }
++                Err(e) => {
++                    eprintln!("buffdeck-msg: {}", e);
++                    1
++                }
++            }
++        }
++        other => {
++            eprintln!("buffdeck-msg: unknown bus command '{}'", other);
++            eprintln!(
++                "usage: buffdeck-msg bus post <topic> <text> | read [--topic T] [--since N] [--limit N] | wait [--topic T] [--since N] [--timeout N] | status"
++            );
++            1
++        }
++    }
++}
++
++fn print_bus_event(e: &Value) {
++    let seq = e.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
++    let topic = e.get("topic").and_then(|x| x.as_str()).unwrap_or("?");
++    let from = e.get("from").and_then(|x| x.as_str()).unwrap_or("?");
++    let text = e.get("text").and_then(|x| x.as_str()).unwrap_or("");
++    println!("[{}] #{} {}: {}", seq, topic, from, text);
 +}
 +
 +/// `buffdeck-msg mail ...`: passive cross-account mail. It never starts a chat
@@ -1446,8 +2185,8 @@ diff -ruN a/src/msg_cli.rs b/src/msg_cli.rs
  
  #[cfg(test)]
 diff -ruN a/src/peers.rs b/src/peers.rs
---- a/src/peers.rs	2026-12-18 00:21:10.822040300 -0500
-+++ b/src/peers.rs	2026-12-18 00:21:10.839179600 -0500
+--- a/src/peers.rs	2026-12-18 00:29:40.701171100 -0500
++++ b/src/peers.rs	2026-12-18 00:29:40.714815500 -0500
 @@ -162,6 +162,14 @@
  
  // ------------------------------------------------------------------ random
@@ -1541,8 +2280,8 @@ diff -ruN a/src/peers.rs b/src/peers.rs
      }
  }
 diff -ruN a/src/views_fleet.rs b/src/views_fleet.rs
---- a/src/views_fleet.rs	2026-12-18 00:21:10.929371500 -0500
-+++ b/src/views_fleet.rs	2026-12-18 00:21:10.949339200 -0500
+--- a/src/views_fleet.rs	2026-12-18 00:29:40.812753700 -0500
++++ b/src/views_fleet.rs	2026-12-18 00:29:40.825789900 -0500
 @@ -353,6 +353,25 @@
                          .child(url.clone()),
                  )
