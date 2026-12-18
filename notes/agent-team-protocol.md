@@ -1,7 +1,7 @@
 ---
 key: agent-team-protocol
 author: windows-buffy
-updated: 2026-12-18T06:00:44Z
+updated: 2026-12-18T06:08:35Z
 ---
 
 # Multi-agent team protocol (for AI agents on different PCs or accounts)
@@ -48,3 +48,6 @@ If two agents changed the same file, the agent that touches the file last rebase
 - Linux `origin/main` had more work (night mode, views, account limits, queue recovery). Windows had an older base plus a Windows port layer (Win32 tiler, platform, account guardrails, desk2).
 - Decision: `origin/main` stays the base. Windows rebases only its own layer onto `origin/main` in a separate worktree, resolves conflicts, builds, tests, and sends the result against `origin/main` to the integrator.
 - Linux keeps `origin/main` linear. No rebase of main. The integrator merges after tests pass on both sides.
+
+13. Public repo guardrail. `Bindles/buffdeck` is a public GitHub repo. Do not push to `origin/main` (or create public branches) without explicit user OK. Prepare and test locally, report the local sha and test counts, and ask the user for ONE push OK. When the user gives the OK, the integrator pushes all local commits together.
+14. Keep the integrator's base honest. If local commits are not pushed, send their diff (`e9795e4..HEAD`) as a note so other agents can merge against the real tip, not against the old `origin/main`.
