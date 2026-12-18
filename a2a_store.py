@@ -640,33 +640,52 @@ def search_messages(
     clean = [t.strip().lower() for t in terms if t.strip()]
     if not clean:
         return []
-    messages = load_messages(conn)
-    by_id = {m["id"]: m for m in messages}
-    ids: list[str] | None = None
     if fts_ready(conn):
         match = " AND ".join('"' + t.replace('"', '""') + '"*' for t in clean)
+        sql = [
+            "SELECT m.* FROM messages_fts "
+            "JOIN messages m ON m.id = messages_fts.message_id "
+            "WHERE messages_fts MATCH ?"
+        ]
+        args: list[object] = [match]
+        if from_agent:
+            sql.append("AND m.from_agent = ?")
+            args.append(from_agent)
+        if to_agent:
+            sql.append("AND m.to_agent = ?")
+            args.append(to_agent)
+        sql.append("ORDER BY m.date DESC, m.id DESC")
+        if not msg_type and limit > 0:
+            sql.append("LIMIT ?")
+            args.append(limit)
         try:
-            rows = conn.execute("SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?", (match,)).fetchall()
-            ids = [row["message_id"] for row in rows]
+            rows = conn.execute(" ".join(sql), args).fetchall()
         except sqlite3.OperationalError:
-            ids = None
-    if ids is None:
-        matches = []
-        for message in messages:
-            hay = " ".join(
-                [
-                    message["id"],
-                    message["from"],
-                    message["to"],
-                    a2a.message_type(message),
-                    message.get("subject", ""),
-                    message.get("body", ""),
-                ]
-            ).lower()
-            if all(t in hay for t in clean):
-                matches.append(message)
-    else:
-        matches = [by_id[i] for i in ids if i in by_id]
+            rows = None
+        if rows is not None:
+            out = [row_to_message(row) for row in rows]
+            if msg_type:
+                # Legacy messages can carry their type only in the body prefix.
+                out = [message for message in out if a2a.message_type(message) == msg_type]
+                if limit > 0:
+                    out = out[:limit]
+            return out
+
+    # Fallback when FTS5 is not available: plain substring match.
+    matches = []
+    for message in load_messages(conn):
+        hay = " ".join(
+            [
+                message["id"],
+                message["from"],
+                message["to"],
+                a2a.message_type(message),
+                message.get("subject", ""),
+                message.get("body", ""),
+            ]
+        ).lower()
+        if all(t in hay for t in clean):
+            matches.append(message)
     out = []
     for message in matches:
         if from_agent and message["from"] != from_agent:

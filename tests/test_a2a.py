@@ -542,7 +542,10 @@ class HubServerTests(HubServerCase):
             'id="compose-kind"',
             'id="filter-type"',
             'id="filter-priority"',
+            'id="notes-bar"',
+            'id="note-save"',
             'id="reply-text"',
+            'Copy ID',
             "const openNotes = new Set();",
             "new EventSource('/api/events'",
             "grid-template-columns: 236px",
@@ -968,6 +971,39 @@ class HubServerTests(HubServerCase):
         self.assertEqual(state["open"][0]["id"], "ext-1")
         self.assertEqual(a2a.message_type(state["open"][0]), "task")
         self.assertNotIn("type", state["open"][0])
+
+    def test_search_filters_prefix_and_legacy_type(self):
+        for payload in (
+            {"as": "alice", "to": "bob", "kind": "message", "type": "task", "subject": "Deploy worker", "text": "Deploy the worker build"},
+            {"as": "carol", "to": "bob", "kind": "message", "subject": "Deployed notes", "text": "Deployment notes are ready"},
+        ):
+            code, res = self.post_json("/api/send", payload)
+            self.assertEqual(code, 200, msg=res)
+        a2a.write_doc(
+            self.hub / "messages" / "2026-12" / "legacy-9-carol-to-bob.md",
+            {"id": "legacy-9", "from": "carol", "to": "bob", "date": "2026-12-18T06:30:00Z"},
+            "TASK: legacy hotfix",
+        )
+        self.ctx.sync_now()
+
+        code, found = self.get_json("/api/search?q=deploy&limit=10")
+        self.assertEqual(code, 200)
+        self.assertEqual(found["count"], 2)
+        self.assertEqual(len(found["messages"]), 2)
+        code, found = self.get_json("/api/search?q=deploy&from=alice")
+        self.assertEqual(found["count"], 1)
+        self.assertEqual(found["messages"][0]["from"], "alice")
+        code, found = self.get_json("/api/search?q=deploy&type=task")
+        self.assertEqual(found["count"], 1)
+        self.assertEqual(found["messages"][0]["subject"], "Deploy worker")
+        code, found = self.get_json("/api/search?q=legacy&type=task")
+        self.assertEqual(found["count"], 1)
+        self.assertEqual(found["messages"][0]["id"], "legacy-9")
+        code, found = self.get_json("/api/search?q=hotfix")
+        self.assertEqual([m["id"] for m in found["messages"]], ["legacy-9"])
+        code, found = self.get_json("/api/search?q=deploy&limit=1")
+        self.assertEqual(found["count"], 2)
+        self.assertEqual(len(found["messages"]), 1)
 
     def test_close_flushes_pending_writes(self):
         code, res = self.post_json("/api/send", {"as": "alice", "to": "bob", "text": "written before shutdown", "kind": "message"})

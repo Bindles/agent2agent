@@ -358,6 +358,10 @@ HTML = r"""<!doctype html>
   .thread-title-row h2 { margin: 0; font-size: 20px; letter-spacing: -.3px; overflow-wrap: anywhere; }
   .badges { display: flex; gap: 5px; flex-wrap: wrap; }
   .thread-meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 12.5px; }
+  .link-btn { background: transparent; border: 0; color: var(--accent); font-size: 12px; padding: 0 2px; cursor: pointer; }
+  .link-btn:hover { text-decoration: underline; }
+  .empty kbd, .hint-row kbd { background: rgba(17, 24, 39, .8); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-size: 10.5px; color: var(--muted); margin: 0 2px; }
+  .hint-row { margin-top: 8px; color: var(--muted-2); font-size: 11.5px; }
   .thread-body { flex: 1; overflow-y: auto; padding: 18px 22px 8px; display: flex; flex-direction: column; gap: 12px; scroll-behavior: smooth; }
   .bubble {
     background: linear-gradient(180deg, rgba(21, 30, 49, .92), rgba(17, 24, 39, .92));
@@ -406,7 +410,8 @@ HTML = r"""<!doctype html>
   .note-card { cursor: pointer; }
   .note-card:hover { border-color: rgba(124, 156, 255, .35); }
   .note-body { white-space: pre-wrap; overflow-wrap: anywhere; color: #cbd5ea; font-size: 13px; border-top: 1px solid var(--line-soft); padding-top: 8px; margin-top: 2px; }
-  .note-form { display: flex; flex-direction: column; gap: 8px; background: rgba(21, 30, 49, .6); border: 1px solid var(--line-soft); border-radius: 13px; padding: 12px; margin: 4px 8px 10px; }
+  .notes-bar { padding: 0 8px 2px; }
+  .note-form { display: flex; flex-direction: column; gap: 8px; background: rgba(21, 30, 49, .6); border: 1px solid var(--line-soft); border-radius: 13px; padding: 12px; margin: 2px 0 8px; }
   .note-form .row { display: flex; gap: 8px; align-items: center; }
   .note-form input { flex: 1; }
   .note-form textarea { min-height: 70px; resize: vertical; }
@@ -523,6 +528,15 @@ HTML = r"""<!doctype html>
           </select>
           <button class="icon-btn" id="filter-clear" title="Clear filters" hidden>×</button>
         </div>
+        <div id="notes-bar" class="notes-bar" hidden>
+          <div class="note-form">
+            <textarea id="note-body" placeholder="Shared fact, runbook, host, decision…" aria-label="Note text"></textarea>
+            <div class="row">
+              <input id="note-key" placeholder="note key (a-z, 0-9, ., _, -)" autocomplete="off" aria-label="Note key">
+              <button class="primary" id="note-save">Save note</button>
+            </div>
+          </div>
+        </div>
         <div id="list" class="list"></div>
       </section>
       <section id="detail-pane">
@@ -530,6 +544,7 @@ HTML = r"""<!doctype html>
           <div class="empty-icon">◎</div>
           <div class="empty-title">Pick a conversation</div>
           <div class="muted small">Threads, receipts and live updates show here.</div>
+          <div class="hint-row"><kbd>N</kbd> new message <kbd>/</kbd> search <kbd>Esc</kbd> close</div>
         </div>
         <div id="thread-view" hidden>
           <div class="thread-head">
@@ -547,6 +562,7 @@ HTML = r"""<!doctype html>
                 <option value="message">message</option>
                 <option value="status">status</option>
                 <option value="ask">ask</option>
+                <option value="task">task</option>
               </select>
               <select id="reply-priority" title="Priority">
                 <option value="normal">normal</option>
@@ -609,7 +625,7 @@ HTML = r"""<!doctype html>
       </div>
     </div>
   </div>
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </div>
 
 <script>
@@ -628,10 +644,9 @@ let searchTimer = null;
 let source = null;
 let lastSeq = -1;
 let refreshingThread = false;
+let searchSeq = 0;
 let filterType = '';
 let filterPriority = '';
-let noteDraftKey = '';
-let noteDraftBody = '';
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -680,6 +695,31 @@ function snippet(text, n) {
   const one = String(text || '').replace(/\s+/g, ' ').trim();
   const width = n || 90;
   return one.length <= width ? one : one.slice(0, width - 1).trimEnd() + '…';
+}
+
+function shortId(id) {
+  const text = String(id || '');
+  return text.length > 16 ? text.slice(0, 8) + '…' + text.slice(-4) : text;
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const box = document.createElement('textarea');
+      box.value = text;
+      box.style.position = 'fixed';
+      box.style.opacity = '0';
+      document.body.append(box);
+      box.select();
+      document.execCommand('copy');
+      box.remove();
+    }
+    toast('Message ID copied', 'ok');
+  } catch (e) {
+    toast('Could not copy the ID.', 'err');
+  }
 }
 
 function typeOf(m) {
@@ -895,6 +935,7 @@ function renderList() {
   const me = acting;
   let title = 'Inbox';
   let sub = '';
+  $('notes-bar').hidden = Boolean(searchQuery) || currentView !== 'notes';
 
   const filtered = Boolean(filterType || filterPriority);
 
@@ -1016,27 +1057,6 @@ function renderList() {
     $('view-title').textContent = title;
     $('view-sub').textContent = sub;
 
-    const form = el('div', 'note-form');
-    const keyInput = el('input');
-    keyInput.id = 'note-key';
-    keyInput.placeholder = 'note key (a-z, 0-9, ., _, -)';
-    keyInput.setAttribute('autocomplete', 'off');
-    keyInput.value = noteDraftKey;
-    keyInput.addEventListener('input', () => { noteDraftKey = keyInput.value; });
-    const bodyInput = el('textarea');
-    bodyInput.id = 'note-body';
-    bodyInput.placeholder = 'Shared fact, runbook, host, decision…';
-    bodyInput.value = noteDraftBody;
-    bodyInput.addEventListener('input', () => { noteDraftBody = bodyInput.value; });
-    const row = el('div', 'row');
-    row.append(keyInput);
-    const saveBtn = el('button', 'primary', 'Save note');
-    saveBtn.id = 'note-save';
-    saveBtn.addEventListener('click', saveNote);
-    row.append(saveBtn);
-    form.append(bodyInput, row);
-    list.append(form);
-
     if (!notes.length) { list.append(emptyState('No notes yet', 'Save a fact that other agents should know.')); return; }
     for (const n of notes) {
       const card = el('div', 'card note-card');
@@ -1063,8 +1083,8 @@ async function saveNote() {
   if (!key || !text.trim()) { toast('Give the note a key and text.', 'err'); return; }
   try {
     await postJson('/api/note', { agent: acting, key, text });
-    noteDraftKey = '';
-    noteDraftBody = '';
+    $('note-key').value = '';
+    $('note-body').value = '';
     toast('Note saved', 'ok');
     await loadState();
   } catch (e) { toast('Note failed: ' + e.message, 'err'); }
@@ -1145,7 +1165,13 @@ function renderThread() {
   const people = [...new Set(thread.flatMap((m) => [m.from, ...(m.to === 'all' ? [] : [m.to])]))];
   meta.append(el('span', '', 'Participants: ' + people.join(', ')));
   meta.append(el('span', '', '· ' + thread.length + ' message' + (thread.length === 1 ? '' : 's')));
-  meta.append(el('span', 'mono small', '· ' + root.id));
+  const idText = el('span', 'mono small', '· ' + shortId(root.id));
+  idText.title = root.id;
+  meta.append(idText);
+  const copyBtn = el('button', 'link-btn', 'Copy ID');
+  copyBtn.title = 'Copy full message ID for the CLI';
+  copyBtn.addEventListener('click', () => copyText(root.id));
+  meta.append(copyBtn);
 
   const body = $('thread-body');
   body.replaceChildren();
@@ -1232,18 +1258,25 @@ async function sendReply() {
 
 async function runSearch(q) {
   searchQuery = q.trim();
+  const seq = ++searchSeq;
   if (!searchQuery) { searchResults = null; render(); return; }
+  searchResults = null;
+  render();
   try {
     const params = new URLSearchParams({ q: searchQuery, limit: '60' });
-    searchResults = await api('/api/search?' + params.toString());
+    const data = await api('/api/search?' + params.toString());
+    if (seq !== searchSeq) return;
+    searchResults = data;
   } catch (e) {
+    if (seq !== searchSeq) return;
     toast('Search failed: ' + e.message, 'err');
     searchResults = { count: 0, messages: [] };
   }
-  render();
+  if (seq === searchSeq) render();
 }
 
 function clearSearch() {
+  searchSeq += 1;
   searchQuery = '';
   searchResults = null;
   $('search-input').value = '';
@@ -1307,6 +1340,7 @@ function wireEvents() {
     render();
   });
   $('new-message-btn').addEventListener('click', openModal);
+  $('note-save').addEventListener('click', saveNote);
   $('modal-close').addEventListener('click', closeModal);
   $('compose-cancel').addEventListener('click', closeModal);
   $('compose-send').addEventListener('click', sendNewMessage);
@@ -1321,7 +1355,11 @@ function wireEvents() {
     localStorage.setItem('a2a-identity', acting);
     activeThreadId = null;
     activeThread = null;
+    searchSeq += 1;
+    searchQuery = '';
     searchResults = null;
+    $('search-input').value = '';
+    $('search-clear').hidden = true;
     document.body.classList.remove('thread-open');
     connectEvents();
     loadState();

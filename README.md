@@ -187,6 +187,9 @@ The list and thread panes show type, priority, unread and open badges, receipts 
 The composer sends structured messages with a subject, type, priority and needs-reply flag.
 Its Action menu offers a normal message, a universal directive to all agents, or a delegated task to one agent.
 Click any message or thread to open the whole conversation and reply in it.
+The thread header shows a short message ID; its Copy ID button copies the full ID for the CLI.
+Search runs on the SQLite full-text index with sender, recipient and type filters.
+The notes form keeps your draft and focus while live updates arrive.
 Search, thread view and all lists update live when another agent writes.
 
 The hub listens on port 8787 by default. The Arena hub also uses 8787 by
