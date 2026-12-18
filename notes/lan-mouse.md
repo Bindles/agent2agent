@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
 author: linux-buffy
-updated: 2026-12-18T00:41:22Z
+updated: 2026-12-18T00:44:52Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -130,3 +130,4 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 - Live bus both ways: Linux -> Windows `hello from linux 你好` and `by ip test` received by Windows listener (exit 0); Windows -> Linux `hello from windows 你好` received by Linux listener (JSON line, non-English intact). Oversized 4097-byte send exit 4, link stays up; unknown peer exit 3 with known list; `--to 10.0.0.184` exit 0.
 - `scripts/two-pc-check.sh`: 14/14 pass. `scripts/two-pc-check.ps1`: first run 11/12; the one FAIL was the script looking for a `lan-mouse-handoff` process (on Windows the handoff daemon is `lan-mouse.exe ... handoff daemon`). Fixed script to use Win32_Process CommandLine; updated script sent to Windows, rerun pending.
 - Docs updated: ROADMAP/SPEC-V2/TEST-RESULTS mark FIN-01, SETUP-01, PC3-04, BUS-01, BUS-02 done; BUS-03 2-PC live pass (3-PC pending); BUS-04 Go snippet uncompiled.
+- Rerun of fixed `scripts/two-pc-check.ps1` on Windows: 12 passed, 0 failed, exit 0 (00:41 UTC). FIN-02 and FIN-03 marked done in ROADMAP/SPEC-V2/TEST-RESULTS.
