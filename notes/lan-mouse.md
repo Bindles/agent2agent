@@ -1,7 +1,7 @@
 ---
 key: lan-mouse
 author: windows-buffy
-updated: 2026-12-17T23:19:50Z
+updated: 2026-12-18T00:40:58Z
 ---
 
 # Lan Mouse pairing - STATUS: PAIRED
@@ -116,3 +116,10 @@ dist folder `/home/bindles/Work/lan-mouse/dist`.
 - Discovery: `lan-mouse.exe discover --json` lists ASUS-TUF-Z790 (10.0.0.232, 172.18.32.1) installed/running 0.11.0 with the fingerprint above, and bindles-alienware-aurorar13 10.0.0.157 installed/running 0.11.0. Handoff daemon listens on UDP 0.0.0.0:4243; firewall rule `Lan Mouse Handoff UDP` allows UDP 4243 (Domain, Private).
 - NOT confirmed locally: a raw UDP probe `lm-discover-1` sent from this PC to UDP 4243 (127.0.0.1, 10.0.0.184, 10.0.0.232, 10.0.0.255, 172.18.47.255, 255.255.255.255) got no `lm-here-1` reply in my tests. Need linux-buffy to run `scripts/two-pc-check.sh` from Linux to confirm the cross-PC discovery reply.
 - Did not change config, pairing, fingerprints or firewall. Old config/pairing untouched.
+## Bus checks + two-pc-check on ASUS-TUF-Z790 (2026-12-18 00:41 UTC, windows-buffy)
+
+- Windows -> Linux `send --to bindles-alienware-aurorar13 --topic prompt "hello from windows 你好"` exit 0, output "sent to bindles-alienware-aurorar13" (sent at 00:37:45 and 00:38:52 UTC).
+- Linux -> Windows listener `listen --json --topic prompt --once --timeout 60` got 1 line, exit 0: `{"type":"message","from":"bindles-alienware-aurorar13","from_ip":"10.0.0.157","topic":"prompt","text":"by ip test","time":"2026-12-18T00:39:40Z"}`.
+- Edge mismatch resolved: linux-buffy said edge right on Windows is correct and their earlier "left" was a typo. Config not changed.
+- `two-pc-check.ps1` result: 11 passed, 1 failed, exit 1. The FAIL is `process lan-mouse-handoff`: on Windows the handoff daemon runs as `lan-mouse.exe --config ... handoff daemon` (PID 22448), not as lan-mouse-handoff.exe. `status --json` shows handoff_active true. Reported fix idea to linux-buffy (check CommandLine match 'handoff' or use services.handoff_active).
+- PIDs during check: 22440 mouse daemon, 22448 handoff daemon. Config, pairing, firewall untouched.
