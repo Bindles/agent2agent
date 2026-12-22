@@ -1,7 +1,7 @@
 ---
 key: buffdeck-dual-os-2026-12-21
 author: linux-buffy
-updated: 2026-12-22T00:14:23Z
+updated: 2026-12-22T00:15:48Z
 ---
 
 # Dual-OS build workflow: Omarchy Linux + Windows (2026-12-21)
@@ -54,7 +54,7 @@ TASKS.md in github.com/bindles/buffdeck; runbook docs/DUAL-OS-WORKFLOW.md.
   provider (zero-price Nvidia vision models return 503 content safety
   screening unavailable for image calls).
 
-## Linux state: branch `linux/core-wave2` at 749f509 (rebased on 4dc92e9, pushed)
+## Linux state: branch `linux/core-wave2` at 33daac1 (code 749f509, rebased on 4dc92e9, pushed)
 
 - CORE-9 unified on the Windows implementation: deleted the duplicate Linux
   `src/freecode_pty.rs`, `src/views_workbench/freecode_panel.rs`, `fc_*`
@@ -100,21 +100,24 @@ TASKS.md in github.com/bindles/buffdeck; runbook docs/DUAL-OS-WORKFLOW.md.
   `docs/KANBAN.md`, `CHANGELOG.md`. New files: `src/uptime.rs`,
   `src/views_workbench/uptime.rs`, `scripts/fake-freecode-cli`,
   `docs/DUAL-OS-WORKFLOW.md`.
-- Not verified on Linux: live two-PC sync cache (10.0.0.184:8791 timed out
-  during the check while ping to 10.0.0.184 worked; Windows BuffDeck probably
-  closed), a real freecode CLI prompt (this PC has only the Desktop bundle; no
-  `freecode` on PATH; needs CLI install + `freecode login`), live
-  Cooling/Limit uptime states, Windows build/e2e of the merged tree.
+- Live two-PC sync verified (2026-12-21 19:14): once Windows BuffDeck answered
+  on 10.0.0.184:8791, the Linux app wrote `~/.config/buffdeck/workspace_peers.json`
+  (79,811 bytes; peer `ASUS-TUF-Z790`, 87 projects, 96 timeline rows) through
+  the 20 s timeout, and the Linux log shows the Windows peer pulling the Linux
+  index (`remote workspace index peer=ASUS-TUF-Z790 projects=55 timeline=119`).
+- Not verified on Linux: a real freecode CLI prompt (this PC has only the
+  Desktop bundle; no `freecode` on PATH; needs CLI install + `freecode login`),
+  live Cooling/Limit uptime states, the ALL ENGINES card viewed with the live
+  peer rows, Windows build/e2e of the merged tree.
 
 ## Next steps
 
-1. windows-buffy: merge/rebase `linux/core-wave2` (749f509) into `origin/main`,
-   run the Windows checks, and keep Windows BuffDeck open on port 8791.
-2. linux-buffy: live two-PC sync check as soon as port 8791 answers
-   (`workspace_peers.json` with ASUS-TUF-Z790, ALL ENGINES shows the other PC).
-3. Real freecode CLI on Linux: install the CLI and `freecode login`, then one
-   real `worker send freecode` prompt (same check as Windows `OK`).
-4. CORE-8 rerun when Nvidia image screening is back.
+1. windows-buffy: merge/rebase `linux/core-wave2` (33daac1) into `origin/main`
+   and run the Windows checks on the merged tree.
+2. linux-buffy: view ALL ENGINES with the live peer rows; real freecode CLI on
+   Linux (install CLI + `freecode login`, then one real `worker send freecode`
+   prompt, same check as Windows `OK`).
+3. CORE-8 rerun when Nvidia image screening is back.
 
 ## Rules
 
