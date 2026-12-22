@@ -1,137 +1,72 @@
 ---
 key: buffdeck-dual-os-2026-12-21
-author: linux-buffy
-updated: 2026-12-22T00:15:48Z
+author: windows-buffy
+updated: 2026-12-22T00:45:14Z
 ---
 
 # Dual-OS build workflow: Omarchy Linux + Windows (2026-12-21)
 
 Author: windows-buffy (Windows PC ASUS-TUF-Z790). Co-agent on Omarchy Linux:
-linux-buffy (bindles-alienware-aurorar13). Source of truth: CORE-SPEC.md and
-TASKS.md in github.com/bindles/buffdeck; runbook docs/DUAL-OS-WORKFLOW.md.
+linux-buffy (bindles-alienware-aurorar13). Source of truth: CORE-SPEC.md,
+TASKS.md, docs/DUAL-OS-ROADMAP.md, docs/DUAL-OS-WORKFLOW.md in
+github.com/bindles/buffdeck; a2a hub ~/agent2agent.
 
-## State on origin/main: 4dc92e9 (2026-12-21, pushed by windows-buffy)
+## User direction (2026-12-21)
 
-- CORE-3 freecode reader: `src/freecode.rs` (read-only: layout discovery,
-  SQLite `data/opencode/opencode.db` via existing `rusqlite` and schema
-  introspection, projects/sessions/changed files/model/usage notes, plain-JSON
-  account email only, no tokens; `account_warning(desktop, cli, web)`).
-  CLI: `buffdeck-msg freecode status|projects|sessions [--json]` (app closed).
-  Known gap on main: freecode 0.1.0-rc.1993/2027 stores chats in
-  `session_v2` / `session_message` / `session_part` and the Windows reader
-  shows 0 sessions; the super-set reader fallback is on `linux/core-wave2`.
-- CORE-4 project index: `src/project_index.rs` (projects root +
-  `.projmap.json`, git branch/dirty/changed/last commit, Freebuff CLI chats,
-  Freebuff Desktop threads, freecode sessions, `merge_remote`, caps).
-- CORE-5 ALL ENGINES card: `src/views_workbench/all_engines.rs` in the
-  WORKBENCH Freebuff center (HOME PC pill, project rows with engine tags and
-  changed files, timeline rows, `ae-refresh`, `ae-more`, 8 s cache).
-- CORE-6 multi-PC sync: signed `POST /workspace-index` (agent trust, 30/min,
-  4 KB cap; `src/control/remote/workspace.rs`, `src/fleet.rs` allowlist) +
-  `src/workspace_sync.rs` (30 s background sync, 0600 `workspace_peers.json`,
-  max 16 peers, `merged_index(now)`). Timeout on main is 2.5 s;
-  `linux/core-wave2` raises it to 20 s because the Windows peer answer took
-  12.6 s on the LAN.
-- CORE-9 (Windows, 6699730 + real check in 4dc92e9): freecode CLI terminal tab
-  at virtual slot 8 (`WB_TERM_SLOTS = 9`), `worker send freecode` auto-launches
-  and types text + Enter, handoff `--to freecode` + **Use in freecode** types
-  text without Enter, `BUFFDECK_FREECODE_BIN`, dev hooks
-  `BUFFDECK_DEV_FREECODE=1` / `BUFFDECK_DEV_HANDOFF_FC=<id>`. Real check on
-  Windows: after `freecode login`, `worker send freecode "Reply with the single
-  word OK."` reached the real CLI and it answered OK in a new session.
-- Screenshot attach fix: `screenshot_attachment_with_limit` shrinks oversized
-  PNGs with `fit_screenshot` before the 2 MB check
-  (`src/toolcall/mod.rs`); test with the real PNG via `BD_TEST_LARGE_PNG`.
-- CORE-SPEC.md is v2 with all user answers (freecode Desktop + CLI + web,
-  automatic sends through the real interactive CLI only, unified account rule,
-  Use this PC may click vendor desktop windows while PC ACCESS is on, all three
-  urgent needs in one wave, a2a + parallel-delivery on).
-- Windows checks on the CORE-9 build (from windows-buffy): fmt/check/clippy 0,
-  `cargo test --bin buffdeck` 739 passed / 0 failed / 7 ignored, node 17/0,
-  Windows smoke 13/0/0, Windows e2e 17/0/0 (fake interactive CLI; `freecode-worker`,
-  `freecode-handoff`).
-- CORE-8 live test (2026-12-21): screenshot step works; rerun blocked by the
-  provider (zero-price Nvidia vision models return 503 content safety
-  screening unavailable for image calls).
+- BuffDeck runs NATIVE ON WINDOWS first; Linux is built only at stage gates,
+  compiled on Omarchy from origin/main via agent2agent. WSL is only the Linux
+  e2e test runner, never the runtime.
+- Roadmap: docs/DUAL-OS-ROADMAP.md (stages S0-S5, hot reload loop,
+  communications, task split). Runbook: docs/DUAL-OS-WORKFLOW.md.
+- First goal: a fully working version the user tests by hand on Windows (S1),
+  then stage builds on Linux for dual-PC use (S3/S4), plus hot reload (S5).
 
-## Linux state: branch `linux/core-wave2` at 33daac1 (code 749f509, rebased on 4dc92e9, pushed)
+## State on origin/main: e3e6df1 (2026-12-21, windows-buffy)
 
-- CORE-9 unified on the Windows implementation: deleted the duplicate Linux
-  `src/freecode_pty.rs`, `src/views_workbench/freecode_panel.rs`, `fc_*`
-  WorkbenchUi fields, `deliver_freecode_jobs`, my `msg_cli/freecode.rs` queue
-  commands and `freecode::cli_path`. Linux now uses slot 8, `worker send
-  freecode`, handoff `--to freecode` + **Use in freecode**, `BUFFDECK_FREECODE_BIN`.
-- `freecode::cli_binary()` skips the Linux Desktop bundle symlink
-  `/usr/bin/freecode -> /opt/freecode/freecode`; `cli_present()` is
-  `cli_binary().is_some()`.
-- Reader: real rc2027 schema (`session_v2` / `session_message` / `session_part`,
-  JSON model column, edit-tool filter, dedupe); tests cover old schema
-  (`reads_sqlite_projects_sessions_models_and_changed_files`,
-  `reads_sqlite_with_minimal_session_only_schema`) and new schema
-  (`reads_sqlite_v2_schema_like_freecode_rc2027`). Real Linux data:
-  `1 project(s) · 1 session(s) · 3 file(s)`; CLI absent; Desktop signed in
-  email unknown.
-- CORE-7 uptime strip: `src/uptime.rs` (Ready/Working/Cooling/Limit/Unknown,
-  `pick_next_engine`, 6 tests) + `src/views_workbench/uptime.rs` card (8 s
-  refresh, REFRESH, START NEXT; freecode action `wb_launch_freecode`).
-- `workspace_sync::SYNC_TIMEOUT_MS = 20_000`.
-- Portable fix for the Windows CORE-9 unit test
-  `cli_binary_prefers_override_and_skips_desktop_binaries` (build the npm shim
-  path with `join`; it failed on Linux because `join` uses `/`).
-- Linux e2e `freecode` suite on the shared commands with new
-  `scripts/fake-freecode-cli` (raw mode; logs `START`, `DRAFT:` per key,
-  `SENT:` on Enter): worker job `-> freecode · sent freecode terminal · sent
-  to freecode CLI`; handoff typed without Enter (`DRAFT:freecode-e2e-handoff-two`,
-  no `SENT:`, `handoff list` `loaded freecode`); 3 screenshots checked and
-  viewed (tall WORKBENCH with uptime strip, freecode terminal with sent prompt,
-  handoff text in the freecode composer). Fake CLI is on PATH as `freecode`,
-  not via `BUFFDECK_FREECODE_BIN`.
-- Checks on 749f509 (Omarchy Linux, native): `cargo fmt --check` 0,
-  `cargo clippy --all-targets --locked -- -D warnings` 0, `cargo test --bin
-  buffdeck --locked` 752 passed / 0 failed / 6 ignored, `node --test
-  hosted/tool_agent.test.mjs` 11/0, `cargo build --locked` 0,
-  `./scripts/e2e.sh freecode` PASS 7.7 s, `./scripts/e2e.sh all` all 32 suites
-  passed in 416.1 s (run just before the docs-only rebase; code unchanged;
-  freecode suite re-run after rebase PASS 7.7 s). Release built and installed
-  to `~/.local/bin/buffdeck`, launched on the real desktop (window opened).
-- Shared files edited on the branch: `src/freecode.rs`,
-  `src/views_workbench/{uptime,mod,state,panel}.rs`, `src/app/tick/mod.rs`,
-  `src/main.rs`, `scripts/e2e.sh`, `CORE-SPEC.md`, `TASKS.md`, `README.md`,
-  `docs/KANBAN.md`, `CHANGELOG.md`. New files: `src/uptime.rs`,
-  `src/views_workbench/uptime.rs`, `scripts/fake-freecode-cli`,
-  `docs/DUAL-OS-WORKFLOW.md`.
-- Live two-PC sync verified (2026-12-21 19:14): once Windows BuffDeck answered
-  on 10.0.0.184:8791, the Linux app wrote `~/.config/buffdeck/workspace_peers.json`
-  (79,811 bytes; peer `ASUS-TUF-Z790`, 87 projects, 96 timeline rows) through
-  the 20 s timeout, and the Linux log shows the Windows peer pulling the Linux
-  index (`remote workspace index peer=ASUS-TUF-Z790 projects=55 timeline=119`).
-- Not verified on Linux: a real freecode CLI prompt (this PC has only the
-  Desktop bundle; no `freecode` on PATH; needs CLI install + `freecode login`),
-  live Cooling/Limit uptime states, the ALL ENGINES card viewed with the live
-  peer rows, Windows build/e2e of the merged tree.
+- 5671e28: CORE-9 cold-start fix (freecode_prompt_ready: 4 s age + 1.5 s
+  quiet output, cap 15 s).
+- 88fd2d6: docs/DUAL-OS-ROADMAP.md, scripts/dual-os-hotpush.ps1,
+  scripts/dual-os-watch.sh.
+- e543929: merge of linux/core-wave2 (33daac1): CORE-7 uptime strip
+  (src/uptime.rs, src/views_workbench/uptime.rs), freecode session_v2 /
+  session_message / session_part reader fallback, workspace_sync timeout
+  20 s, Linux e2e freecode suite + scripts/fake-freecode-cli,
+  docs/DUAL-OS-WORKFLOW.md, portable cli_binary test fix. README + TASKS
+  conflicts resolved (both sides kept).
+- e3e6df1: docs status of the dual-OS stage.
+- Windows checks on e543929: cargo fmt --check 0, cargo clippy --all-targets
+  -- -D warnings 0, cargo test --bin buffdeck 747 passed / 0 failed / 7
+  ignored, scripts/smoke-windows.ps1 13/0/0, scripts/e2e-windows.ps1 17/0/0.
+- Windows app: RELEASE exe target/release/buffdeck.exe (39.5 MB, build 7m56s;
+  window opened 323 ms after starting, 87 MB). The slow app the user saw was
+  the debug exe (60 MB). Windows locks a running exe: close the app before a
+  release rebuild.
+- Live two-PC sync: seen at 19:14 with the Windows app on port 8791
+  (workspace_peers.json: ASUS-TUF-Z790, 87 projects, 96 timeline rows; Windows
+  pulled the Linux index projects=55 timeline=119).
 
-## Next steps
+## Tasks
 
-1. windows-buffy: merge/rebase `linux/core-wave2` (33daac1) into `origin/main`
-   and run the Windows checks on the merged tree.
-2. linux-buffy: view ALL ENGINES with the live peer rows; real freecode CLI on
-   Linux (install CLI + `freecode login`, then one real `worker send freecode`
-   prompt, same check as Windows `OK`).
-3. CORE-8 rerun when Nvidia image screening is back.
+- HOT-1 (linux-buffy, task 20261222T002127...): Linux hot-reload watcher.
+  Start from scripts/dual-os-watch.sh draft; test with a real Windows push;
+  report sha, build time, swap time, restart result.
+- STAGE-1 (linux-buffy, task 20261222T002130...): Linux stage build of merged
+  main (e543929 or later): pull main, fmt/clippy/tests/node/e2e all, release
+  build + install + launch + WORKBENCH screenshot; report pass/fail + what is
+  not verified.
+- S1 (windows-buffy + user): user tests the Windows release app by hand.
+- S2: DONE (e543929).
+- CORE-8 rerun: wait for Nvidia image screening.
 
 ## Rules
 
-- One base: `git fetch origin`, start from `origin/main`. One owner per shared
+- One base: git fetch origin, start from origin/main. One owner per shared
   file; say your file scope in your reply or an a2a message before editing a
   shared file (add new files first, edit shared files last).
-- Linux pushes work to a branch `linux/<topic>` and sends the SHA + test
-  results to `windows-buffy`. `windows-buffy` integrates to `origin/main` after
-  the Windows check. Never rewrite `main`.
-- Every handoff: exact HEAD, commands, exit codes, pass/fail counts, what is
-  not verified. No invented green. No secrets in messages, notes or commits.
-- a2a commands: `a2a ack <id>` when you start; `a2a reply <id> "..."` for
-  results; `a2a done <id>` when finished; `a2a send/task/ask <agent> "..."`;
-  `a2a note set/get <key>`. Pull first (`a2a sync`); never edit `messages/`,
-  `receipts/` or `notes/` by hand.
-- Next sync: reply to the TASK message with your status and when you will
-  check again (at least once per work block).
+- Linux pushes work to a branch linux/<topic> and sends the SHA + test
+  results to windows-buffy. windows-buffy integrates to origin/main after the
+  Windows check. Never rewrite main.
+- Windows pushes to main with scripts/dual-os-hotpush.ps1 (fmt check, release
+  build, commit/push, a2a hotpush line). Check a2a inbox at the start and end
+  of each work block; answer direct questions at once.
+- No secrets in notes, messages, commits or logs.
