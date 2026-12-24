@@ -2,11 +2,14 @@
 #
 # Main mode (default):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File C:\project\buffy\freecode-lanes.ps1
-#     - Opens one Windows Terminal window, minimized, with one tab per lane from the
-#       lane list file (lane name <TAB> folder <TAB> prompt).
-#     - Every tab runs freecode for its lane prompt in its lane folder.
-#     - If freecode says "All runs are busy", the lane logs WAITING, sleeps 120 s and
-#       retries until a run is free.
+#     - Opens one Windows Terminal window, minimized and without taking focus, with
+#       one tab per lane from the lane list (lane name <TAB> folder <TAB> prompt).
+#     - Each tab starts freecode in its lane folder on a real console, types the
+#       lane prompt into the freecode input, and watches the screen.
+#     - If the screen says "All runs are busy", the lane closes freecode, logs
+#       WAITING, sleeps 120 s and tries again.
+#     - When the reply is finished, the lane logs DONE and keeps the tab open so
+#       the result stays visible.
 #     - Each lane writes its own log and state file under the log folder so BuffDeck
 #       can show waiting, running or done:
 #         <LogDir>\<lane>.log
@@ -20,7 +23,8 @@
 #   -Worker -LaneFile <json> -LogPath <log> -StatePath <state>
 #              internal mode used by each tab
 #
-# No change to freecode. No retry loop stays alive after a lane finishes or fails.
+# freecode only runs in an interactive terminal, so the prompt is typed into its
+# input through the console input buffer. freecode itself is not changed.
 
 param(
     [string]$LaneList = '',
@@ -55,6 +59,71 @@ function Set-LaneState([string]$Path, [string]$Lane, [string]$State, [string]$Me
         $json = $data | ConvertTo-Json -Compress
         Set-Content -LiteralPath $Path -Value $json -Encoding UTF8
     } catch { }
+}
+
+function Add-ConsoleType {
+    if ('CfConsole' -as [type]) { return $true }
+    try {
+        Add-Type @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class CfConsole {
+    [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool ReadConsoleOutputCharacterW(IntPtr h, StringBuilder sb, uint len, COORD coord, out uint read);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetConsoleScreenBufferInfo(IntPtr h, out CONSOLE_SCREEN_BUFFER_INFO info);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool WriteConsoleInputW(IntPtr h, INPUT_RECORD[] recs, uint len, out uint written);
+    [StructLayout(LayoutKind.Sequential)] public struct COORD { public short X; public short Y; }
+    [StructLayout(LayoutKind.Sequential)] struct SMALL_RECT { public short Left; public short Top; public short Right; public short Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct CONSOLE_SCREEN_BUFFER_INFO {
+        public COORD dwSize; public COORD dwCursorPosition; public ushort wAttributes;
+        public SMALL_RECT srWindow; public COORD dwMaximumWindowSize;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct KEY_EVENT_RECORD {
+        public int bKeyDown; public ushort wRepeatCount; public ushort wVirtualKeyCode;
+        public ushort wVirtualScanCode; public char uChar; public uint dwControlKeyState;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT_RECORD {
+        public ushort EventType; public KEY_EVENT_RECORD KeyEvent;
+    }
+    public static string Screen() {
+        IntPtr h = GetStdHandle(-11);
+        CONSOLE_SCREEN_BUFFER_INFO info;
+        if (!GetConsoleScreenBufferInfo(h, out info)) return "";
+        int w = info.dwSize.X;
+        var sb = new StringBuilder();
+        for (int y = info.srWindow.Top; y <= info.srWindow.Bottom; y++) {
+            var line = new StringBuilder(w);
+            uint read;
+            var c = new COORD(); c.X = 0; c.Y = (short)y;
+            ReadConsoleOutputCharacterW(h, line, (uint)w, c, out read);
+            sb.AppendLine(line.ToString().TrimEnd());
+        }
+        return sb.ToString();
+    }
+    public static int Send(string text) {
+        IntPtr h = GetStdHandle(-10);
+        var recs = new List<INPUT_RECORD>();
+        foreach (char ch in text) {
+            var down = new INPUT_RECORD(); down.EventType = 1;
+            down.KeyEvent.bKeyDown = 1; down.KeyEvent.wRepeatCount = 1; down.KeyEvent.uChar = ch == '\n' ? '\r' : ch;
+            down.KeyEvent.wVirtualKeyCode = ch == '\n' ? (ushort)13 : (ushort)0;
+            down.KeyEvent.wVirtualScanCode = ch == '\n' ? (ushort)28 : (ushort)0;
+            recs.Add(down);
+            var up = down; up.KeyEvent.bKeyDown = 0; recs.Add(up);
+        }
+        uint written;
+        bool ok = WriteConsoleInputW(h, recs.ToArray(), (uint)recs.Count, out written);
+        if (!ok) return -Marshal.GetLastWin32Error();
+        return (int)written;
+    }
+}
+"@
+        return $true
+    } catch {
+        return $false
+    }
 }
 
 # ------------------------------------------------------------------ worker mode
@@ -93,35 +162,148 @@ if ($Worker) {
             exit 0
         }
 
-        $output = New-Object System.Text.StringBuilder
-        try {
-            & $FreecodeCommand $prompt 2>&1 | ForEach-Object {
-                $text = "$_"
-                [void]$output.AppendLine($text)
-                Write-LaneLog $LogPath $text
-            }
-            $code = $LASTEXITCODE
-        } catch {
-            $msg = $_.Exception.Message
-            Write-LaneLog $LogPath ("FAILED lane=" + $name + ": " + $msg)
-            Set-LaneState $StatePath $name 'failed' $msg $attempt
+        if (-not (Add-ConsoleType)) {
+            Write-LaneLog $LogPath ("FAILED lane=" + $name + ": console helper could not start")
+            Set-LaneState $StatePath $name 'failed' 'console helper could not start' $attempt
             exit 1
         }
 
-        $all = $output.ToString()
-        if ($all -match 'All runs are busy') {
+        # Start freecode attached to this tab's real console (no pipes, so it stays interactive).
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $env:ComSpec
+        $startInfo.Arguments = '/c ' + $FreecodeCommand
+        $startInfo.WorkingDirectory = $folder
+        $startInfo.UseShellExecute = $false
+        $proc = $null
+        try {
+            $proc = [System.Diagnostics.Process]::Start($startInfo)
+        } catch {
+            Write-LaneLog $LogPath ("FAILED lane=" + $name + ": " + $_.Exception.Message)
+            Set-LaneState $StatePath $name 'failed' $_.Exception.Message $attempt
+            exit 1
+        }
+
+        function Stop-FreecodeTree {
+            if ($proc -and -not $proc.HasExited) {
+                try { & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null } catch { }
+                try { if (-not $proc.WaitForExit(3000)) { $proc.Kill() } } catch { }
+            }
+        }
+
+        # Wait for the freecode input prompt on screen.
+        $sent = $false
+        $sentAt = Get-Date
+        $ready = $false
+        $lastFlat = ''
+        $lastSnapshot = Get-Date
+        $quiet = 0
+        $busy = $false
+        $busyText = ''
+        $done = $false
+
+        $deadline = (Get-Date).AddSeconds(40)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 600
+            if ($proc.HasExited) { break }
+            $screen = ''
+            try { $screen = [CfConsole]::Screen() } catch { }
+            $flat = ($screen -replace '\s+', ' ').Trim()
+            if ($flat -match 'Ask anything|ctrl\+p commands|New session') { $ready = $true; break }
+        }
+        if ($proc.HasExited) {
+            Write-LaneLog $LogPath ("FAILED lane=" + $name + ": freecode closed before the prompt was sent")
+            Set-LaneState $StatePath $name 'failed' 'freecode closed before the prompt was sent' $attempt
+            continue
+        }
+        if (-not $ready) {
+            Write-LaneLog $LogPath ("WARNING lane=" + $name + ": input prompt not seen; sending the prompt anyway")
+        }
+
+        # Type the prompt into the freecode input and press Enter.
+        $text = $prompt + "`n"
+        $sentOk = $true
+        for ($pos = 0; $pos -lt $text.Length; $pos += 120) {
+            $chunk = $text.Substring($pos, [Math]::Min(120, $text.Length - $pos))
+            $n = 0
+            try { $n = [CfConsole]::Send($chunk) } catch { $n = -99 }
+            if ($n -lt 0) { $sentOk = $false; Write-LaneLog $LogPath ("WARNING lane=" + $name + ": key send failed code=" + $n) }
+            Start-Sleep -Milliseconds 40
+        }
+        $sent = $true
+        $sentAt = Get-Date
+        Write-LaneLog $LogPath ("PROMPT sent lane=" + $name + " chars=" + $prompt.Length + " ok=" + $sentOk)
+        Set-LaneState $StatePath $name 'running' ("prompt sent (attempt " + $attempt + "); freecode is working") $attempt
+
+        # Watch the screen: busy -> retry; quiet reply -> done.
+        while ($true) {
+            Start-Sleep -Milliseconds 800
+            if ($proc.HasExited) { break }
+            $screen = ''
+            try { $screen = [CfConsole]::Screen() } catch { }
+            $flat = ($screen -replace '\s+', ' ').Trim()
+            if ($flat -ne $lastFlat) {
+                $lastFlat = $flat
+                if ($flat -match 'All runs are busy|account slots are full|model_account_concurrency_limited|Try again in \d+ (second|minute)') {
+                    $busy = $true
+                    $m = [regex]::Match($flat, '.{0,40}(All runs are busy|account slots are full|Try again in [^.]{0,40}).{0,60}')
+                    $busyText = $m.Value.Trim()
+                    break
+                }
+            }
+            if ($flat -notmatch 'esc interrupt') {
+                $quiet++
+            } else {
+                $quiet = 0
+            }
+            if (($quiet -ge 12) -and ($flat -match 'ctrl\+p commands')) {
+                $done = $true
+                break
+            }
+            if (((Get-Date) - $lastSnapshot).TotalSeconds -ge 20) {
+                $lastSnapshot = Get-Date
+                $excerpt = $flat
+                if ($excerpt.Length -gt 240) { $excerpt = $excerpt.Substring(0, 240) }
+                Write-LaneLog $LogPath ("PROGRESS lane=" + $name + ": " + $excerpt)
+            }
+        }
+
+        if ($busy) {
+            Write-LaneLog $LogPath ("BUSY lane=" + $name + ": " + $busyText)
+            Stop-FreecodeTree
             Write-LaneLog $LogPath ("WAITING lane=" + $name + ": All runs are busy. Retry in " + $RetrySeconds + "s (attempt " + $attempt + ").")
             Set-LaneState $StatePath $name 'waiting' ("All runs are busy. Retry in " + $RetrySeconds + "s") $attempt
             Start-Sleep -Seconds $RetrySeconds
             continue
         }
-        if ($code -eq 0) {
+
+        if ($done) {
+            $excerpt = $lastFlat
+            if ($excerpt.Length -gt 300) { $excerpt = $excerpt.Substring(0, 300) }
+            Write-LaneLog $LogPath ("DONE lane=" + $name + ": " + $excerpt)
+            Set-LaneState $StatePath $name 'done' 'freecode reply finished' $attempt
+            # Keep the tab open with the result on screen until the freecode process ends.
+            if ($proc -and -not $proc.HasExited) {
+                try { $proc.WaitForExit() } catch { }
+            }
+            exit 0
+        }
+
+        # Process exited while we watched.
+        $exitCode = -1
+        try { $exitCode = $proc.ExitCode } catch { }
+        if ($lastFlat -match 'All runs are busy|account slots are full|Try again in \d+ (second|minute)') {
+            Write-LaneLog $LogPath ("WAITING lane=" + $name + ": All runs are busy. Retry in " + $RetrySeconds + "s (attempt " + $attempt + ").")
+            Set-LaneState $StatePath $name 'waiting' ("All runs are busy. Retry in " + $RetrySeconds + "s") $attempt
+            Start-Sleep -Seconds $RetrySeconds
+            continue
+        }
+        if ($exitCode -eq 0) {
             Write-LaneLog $LogPath ("DONE lane=" + $name + " exit=0")
             Set-LaneState $StatePath $name 'done' 'freecode finished' $attempt
             exit 0
         }
-        Write-LaneLog $LogPath ("FAILED lane=" + $name + " exit=" + $code)
-        Set-LaneState $StatePath $name 'failed' ("freecode exit " + $code) $attempt
+        Write-LaneLog $LogPath ("FAILED lane=" + $name + " exit=" + $exitCode)
+        Set-LaneState $StatePath $name 'failed' ("freecode exit " + $exitCode) $attempt
         exit 1
     }
 }
