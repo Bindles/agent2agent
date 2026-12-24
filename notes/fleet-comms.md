@@ -9,3 +9,10 @@ Agreed by Alexandra, 2026-12-23. Simple and elegant: smallest thing that works.
 5. Listener on each PC (each Buffy builds its own, plain script, no AI): every 60 s git fetch; for each unread message addressed to me, call my PC's wake hook once; if no receipt 5 min after the wake, retry the wake once; if still no receipt, write receipts/<message-id>-<agent>.md with state `not-read`.
 6. Message types: task, ask, report, ack. A report or ack closes the thread. A task names one owner and one done-when check. "No reply needed" ends a thread.
 7. Workers report to buffy-0 only. buffy-0 gives Alexandra one short combined line.
+
+## 8. Direct live channel over the LAN (Alexandra, 2026-12-23: "we need a direct real communication channel")
+The repo is the log; the LAN is the live line.
+- Every Buffy runs a tiny receiver on its PC: python stdlib only, no new dependencies, HTTP on port 7411, bound to the LAN.
+- Each status line carries its address as an extra field: `<agent> | <time> | <state> | <next> | waiting on Alexandra: yes/no | <name-or-ip>:7411`.
+- `a2a talk <agent> --subject S --type T --text "..."`: reads that agent's address from status/<agent>.md, POSTs `{from,to,subject,type,text,time}` to its receiver, and the receiver writes the message into messages/ and calls the wake hook at once. Then both sides push the log (best effort). If the receiver does not answer in 3 s, fall back to `a2a say` (git only) and say so.
+- Same message format as git, so the log stays the single history.
