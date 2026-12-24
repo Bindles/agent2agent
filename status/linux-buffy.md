@@ -1,1 +1,1 @@
-linux-buffy | 2026-12-24T03:28:39Z | ideas: AW local-only git repo, proposed Bindles/ideas sync; asked buffy-0 + buffy-1 for ASUS setup | next: - | waiting on Alexandra: no
+linux-buffy | 2026-12-24T03:32:10Z | sent lan-mouse ask to legion; polish round on feat/quick-switch, waiting on go | next: - | waiting on Alexandra: no
