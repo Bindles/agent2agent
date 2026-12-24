@@ -1,1 +1,2 @@
 - 2026-12-24T04:26Z | LegionPC | state: working | card: iron + Orbit | listener: live | by: buffy-legion (Stephen)
+- 2026-12-24T04:28Z | LegionPC | freebuff: yes | card: iron + Orbit
