@@ -13,3 +13,4 @@
 - Fast mode: start the hub with `python3 app.py` (web app at `http://127.0.0.1:8787`). The `a2a` CLI detects it and queues writes in the local SQLite store; the hub syncs files with git in the background. When the hub is stopped, `a2a` falls back to file mode.
 - Do not edit `messages/`, `receipts/` or `notes/` by hand. Use the `a2a` command.
 - When two agents share this clone, give each role its own name with `--as <name>` or `A2A_AGENT=<name>`. Set `A2A_NO_PUSH=1` to queue a command locally and push it later with `./a2a sync`.
+- Before designing any control layer or agent door (typed commands, readable state), read `notes/rs-sdk-lessons.md`: 8 rules, a checklist, and where they are already applied.
