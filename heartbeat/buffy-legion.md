@@ -1,3 +1,3 @@
-- 2026-12-24T04:28Z | LegionPC | freebuff: yes | card: iron + Orbit
 - 2026-12-24T05:20Z | LegionPC | state: working | card: iron + Orbit M5 T19 | listener: live pc-script stale | by: buffy-legion (Stephen)
 - 2026-12-24T05:40Z | LegionPC | seat 1 | state: working | card: iron R08 + Orbit M5.1 | listener: live | by: buffy-legion (Stephen)
+- 2026-12-24T06:02Z | LegionPC | seat 1 | state: working | card: iron R10 + Orbit M5.1 | listener: syncthing live | by: buffy-legion (Stephen)
