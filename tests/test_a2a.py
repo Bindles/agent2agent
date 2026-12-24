@@ -21,6 +21,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,6 +104,55 @@ class CliTests(HubCase):
         alice = json.loads(self.ok("--as", "alice", "inbox", "--peek", "--json").stdout)
         self.assertEqual(alice["count"], 1)
         self.assertEqual(alice["messages"][0]["to"], "all")
+
+    def test_say_and_fleet(self):
+        self.ok("join", "alice")
+        sent = self.ok(
+            "say", "--to", "bob", "--subject", "Plan", "--type", "task",
+            "--status", "building fleet | next: run tests | waiting on Alexandra: no", "please", "check",
+        )
+        self.assertIn("sent ", sent.stdout)
+        msg = self.messages()[-1]
+        self.assertEqual((msg["from"], msg["to"], msg["type"], msg["subject"], msg["body"]),
+                         ("alice", "bob", "task", "Plan", "please check"))
+        status_file = self.hub / "status" / "alice.md"
+        line = status_file.read_text(encoding="utf-8").strip()
+        parts = [p.strip() for p in line.split("|")]
+        self.assertEqual(len(parts), 5)
+        self.assertEqual(parts[0], "alice")
+        self.assertEqual(parts[2], "building fleet")
+        self.assertEqual(parts[3], "next: run tests")
+        self.assertEqual(parts[4], "waiting on Alexandra: no")
+        datetime.strptime(parts[1], "%Y-%m-%dT%H:%M:%SZ")
+
+        # Text can come from stdin, and --status is optional.
+        self.ok("say", "--to", "bob", "--type", "report", input_text="stdin body\n")
+        self.assertEqual(self.messages()[-1]["body"], "stdin body")
+        self.assertEqual(self.messages()[-1]["type"], "report")
+
+        # Reading a message writes one small receipt per message and agent.
+        inbox = self.ok("--as", "bob", "inbox").stdout
+        self.assertIn("please check", inbox)
+        self.assertNotIn("receipts/", inbox)
+        receipt = self.hub / "receipts" / f"{msg['id']}-bob.md"
+        self.assertTrue(receipt.exists())
+        text = receipt.read_text(encoding="utf-8")
+        self.assertIn("agent: bob", text)
+        self.assertIn("message: " + msg["id"], text)
+
+        # fleet shows every status line with an age and marks old lines asleep.
+        old = (datetime.now(timezone.utc) - timedelta(hours=13)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (self.hub / "status" / "bob.md").write_text(
+            f"bob | {old} | waiting | next: - | waiting on Alexandra: no\n", encoding="utf-8"
+        )
+        fleet = self.ok("fleet").stdout.splitlines()
+        self.assertEqual(len(fleet), 2)
+        alice_line = [l for l in fleet if l.startswith("alice | ")][0]
+        bob_line = [l for l in fleet if l.startswith("bob | ")][0]
+        self.assertIn("ago]", alice_line)
+        self.assertNotIn("asleep", alice_line)
+        self.assertIn("ago]", bob_line)
+        self.assertIn("asleep", bob_line)
 
     def test_reply_thread_and_errors(self):
         self.ok("join", "alice")

@@ -457,7 +457,7 @@ def import_files(conn: sqlite3.Connection, hub: Path, force: bool = False) -> in
 
     root = hub / "receipts"
     if root.exists():
-        for path in sorted(root.glob("*/*.md")):
+        for path in sorted(root.glob("*.md")) + sorted(root.glob("*/*.md")):
             rel = str(path.relative_to(hub)).replace(os.sep, "/")
             try:
                 stat = path.stat()
@@ -1231,7 +1231,13 @@ def _cli_inbox(args, conn: sqlite3.Connection, hub: Path, c) -> int:
     else:
         print("No unread messages.")
     if unread and not args.peek:
+        new_ids = [m["id"] for m in unread if m["id"] not in reads]
         mark_read(conn, hub, args.agent, [m["id"] for m in unread])
+        receipt_paths = [p for p in (c.write_read_receipt(hub, args.agent, mid) for mid in new_ids) if p]
+        if receipt_paths:
+            ok, detail = c.publish(hub, args.agent, receipt_paths, f"a2a: read {args.agent} ({len(receipt_paths)})")
+            if not ok and c.remote_url(hub):
+                c.warn_not_pushed(ok, detail)
     return 0
 
 

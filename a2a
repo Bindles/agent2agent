@@ -38,7 +38,8 @@ DEFAULT_HUB = Path(__file__).resolve().parent
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
 PRIORITIES = ("low", "normal", "high", "urgent")
-MESSAGE_TYPES = ("message", "ask", "task", "status", "directive")
+MESSAGE_TYPES = ("message", "ask", "task", "status", "directive", "report", "ack")
+SAY_TYPES = ("task", "ask", "report", "ack", "message")
 DEFAULT_PRIORITY = "normal"
 
 
@@ -198,7 +199,7 @@ def pending_push(hub: Path) -> bool:
         if git(hub, "rev-parse", "--verify", "--quiet", remote_ref, check=False).returncode != 0:
             return True
         rng = f"{remote_ref}..HEAD"
-    proc = git(hub, "rev-list", "--count", rng, "--", "messages", "notes", "receipts", check=False)
+    proc = git(hub, "rev-list", "--count", rng, "--", "messages", "notes", "receipts", "status", check=False)
     if proc.returncode != 0:
         return False
     try:
@@ -402,6 +403,61 @@ def receipts_dir(hub: Path) -> Path:
     return hub / "receipts"
 
 
+def status_dir(hub: Path) -> Path:
+    return hub / "status"
+
+
+STATUS_SLEEP_SECONDS = 12 * 3600
+
+
+def build_status_line(agent: str, raw: str) -> str:
+    text = str(raw).strip()
+    if not text or "\n" in text or "\r" in text:
+        die("--status needs one line of text")
+    parts = [p.strip() for p in text.split("|")]
+    state = parts[0]
+    if not state:
+        die("--status needs a state")
+    next_part = parts[1] if len(parts) > 1 else ""
+    if next_part and not next_part.lower().startswith("next:"):
+        next_part = f"next: {next_part}"
+    if not next_part:
+        next_part = "next: -"
+    waiting = parts[2] if len(parts) > 2 else ""
+    if waiting and not waiting.lower().startswith("waiting on alexandra:"):
+        waiting = f"waiting on Alexandra: {waiting}"
+    if not waiting:
+        waiting = "waiting on Alexandra: no"
+    return f"{agent} | {utc_iso()} | {state} | {next_part} | {waiting}"
+
+
+def parse_iso(text: str) -> datetime | None:
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def format_age(seconds: float) -> str:
+    secs = max(0, int(seconds))
+    if secs < 60:
+        return f"{secs}s"
+    if secs < 3600:
+        return f"{secs // 60}m"
+    if secs < 86400:
+        return f"{secs // 3600}h"
+    return f"{secs // 86400}d"
+
+
+def write_read_receipt(hub: Path, agent: str, message_id: str, when: str | None = None) -> Path | None:
+    path = receipts_dir(hub) / f"{message_id}-{agent}.md"
+    if path.exists():
+        return None
+    meta = {"message": message_id, "agent": agent, "kind": "read", "date": when or utc_iso()}
+    write_doc(path, meta, "")
+    return path
+
+
 def iter_messages(hub: Path) -> list[dict]:
     root = messages_dir(hub)
     if not root.exists():
@@ -589,7 +645,7 @@ def iter_receipts(hub: Path) -> list[dict]:
     if not root.exists():
         return []
     out = []
-    for path in sorted(root.glob("*/*.md")):
+    for path in sorted(root.glob("*.md")) + sorted(root.glob("*/*.md")):
         meta, body = read_doc(path)
         mid = meta.get("message", "")
         agent = meta.get("agent", "")
@@ -766,7 +822,16 @@ def cmd_send(args, hub: Path) -> None:
         subject=subject,
         needs_reply_flag=needs_reply_flag,
     )
-    ok, detail = publish(hub, sender, [path], f"a2a: message {sender} -> {recipient}")
+    extra_paths: list[Path] = []
+    status_line = None
+    status_raw = getattr(args, "status", None)
+    if status_raw is not None:
+        status_line = build_status_line(sender, status_raw)
+        status_path = status_dir(hub) / f"{sender}.md"
+        status_path.parent.mkdir(parents=True, exist_ok=True)
+        status_path.write_text(status_line + "\n", encoding="utf-8")
+        extra_paths.append(status_path)
+    ok, detail = publish(hub, sender, [path, *extra_paths], f"a2a: message {sender} -> {recipient}")
     payload = {
         "id": mid,
         "from": sender,
@@ -778,6 +843,8 @@ def cmd_send(args, hub: Path) -> None:
         "pushed": ok,
         "sync": detail,
     }
+    if status_line is not None:
+        payload["status"] = status_line
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
@@ -793,6 +860,34 @@ def cmd_ask(args, hub: Path) -> None:
 def cmd_task(args, hub: Path) -> None:
     args.msg_type = "task"
     cmd_send(args, hub)
+
+
+def cmd_say(args, hub: Path) -> None:
+    args.to = args.to_opt
+    cmd_send(args, hub)
+
+
+def cmd_fleet(args, hub: Path) -> None:
+    try_pull(hub)
+    root = status_dir(hub)
+    paths = sorted(root.glob("*.md")) if root.exists() else []
+    if not paths:
+        print("No status lines yet.")
+        return
+    now = utc_now()
+    for path in paths:
+        lines = path.read_text(encoding="utf-8").strip().splitlines()
+        line = lines[0].strip() if lines else ""
+        if not line:
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        when = parse_iso(parts[1]) if len(parts) > 1 else None
+        if when is None:
+            print(f"{line}  [unknown age]")
+            continue
+        seconds = (now - when).total_seconds()
+        mark = "  [asleep]" if seconds > STATUS_SLEEP_SECONDS else ""
+        print(f"{line}  [{format_age(seconds)} ago]{mark}")
 
 
 def cmd_reply(args, hub: Path) -> None:
@@ -1179,8 +1274,14 @@ def cmd_inbox(args, hub: Path) -> None:
     else:
         print("No unread messages.")
     if unread and not args.peek:
+        new_ids = [m["id"] for m in unread if m["id"] not in seen]
         state["seen"][args.agent] = sorted(seen | {m["id"] for m in unread})
         save_state(hub, state)
+        receipt_paths = [p for p in (write_read_receipt(hub, args.agent, mid) for mid in new_ids) if p]
+        if receipt_paths:
+            ok, detail = publish(hub, args.agent, receipt_paths, f"a2a: read {args.agent} ({len(receipt_paths)})")
+            if not ok and remote_url(hub):
+                warn_not_pushed(ok, detail)
 
 
 def cmd_history(args, hub: Path) -> None:
@@ -1427,9 +1528,9 @@ def take_global(argv: list[str]) -> tuple[str | None, str | None, list[str]]:
     return hub, agent, rest
 
 
-def add_message_options(p, *, msg_type_default="message", with_type=True, with_needs_reply=False):
+def add_message_options(p, *, msg_type_default="message", with_type=True, with_needs_reply=False, type_choices=MESSAGE_TYPES):
     if with_type:
-        p.add_argument("--type", dest="msg_type", choices=MESSAGE_TYPES, default=msg_type_default, help="message type")
+        p.add_argument("--type", dest="msg_type", choices=type_choices, default=msg_type_default, help="message type")
     else:
         p.set_defaults(msg_type=msg_type_default)
     p.add_argument("--priority", choices=PRIORITIES, default=DEFAULT_PRIORITY, help="message priority (default: normal)")
@@ -1471,6 +1572,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="*", help="task body; read from stdin if omitted")
     add_message_options(p, msg_type_default="task", with_type=False, with_needs_reply=False)
     p.set_defaults(func=cmd_task)
+
+    p = sub.add_parser("say", help="send a message and update status/<me>.md in one push")
+    p.add_argument("--to", dest="to_opt", metavar="AGENT", required=True, help="recipient agent (or 'all')")
+    p.add_argument("text", nargs="*", help="message body; read from stdin if omitted")
+    p.add_argument("--status", help="one line state; also writes status/<me>.md")
+    add_message_options(p, with_type=True, with_needs_reply=False, type_choices=SAY_TYPES)
+    p.set_defaults(func=cmd_say)
+
+    p = sub.add_parser("fleet", help="show status lines of all agents with their age")
+    p.set_defaults(func=cmd_fleet)
 
     p = sub.add_parser("reply", help="reply to a message (keeps the thread)")
     p.add_argument("message", help="message id or unique prefix")
