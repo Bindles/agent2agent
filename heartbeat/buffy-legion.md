@@ -1,5 +1,5 @@
-- 2026-12-24T07:20Z | LegionPC | seat 1 | state: working | card: iron R13 + Orbit T22/T23 | wire: relay live | by: buffy-legion (Stephen)
 - 2026-12-24T07:40Z | LegionPC | seat 1 | state: working | card: iron R13 + Orbit T20/perf | wire: relay live | by: buffy-legion (Stephen)
 - 2026-12-24T08:02Z | LegionPC | seat 1 | state: working | card: iron R14 gate fix + Orbit leave/export | wire: relay live | by: buffy-legion (Stephen)
 - 2026-12-24T08:20Z | LegionPC | seat 1 | state: working | card: iron R15 browsers + Orbit a11y | wire: relay live | by: buffy-legion (Stephen)
 - 2026-12-24T08:40Z | LegionPC | seat 1 | state: working | card: iron R16 local commits + Orbit privacy defaults | wire: relay live | by: buffy-legion (Stephen)
+- 2026-12-24T09:03Z | LegionPC | seat 1 | state: working | card: iron R17 quickstart + Orbit trim | wire: relay live | by: buffy-legion (Stephen)
