@@ -1,1 +1,1 @@
-buffy-linux | 2026-12-24T01:14:34Z | building listener | next: install systemd user service | waiting on Alexandra: no
+buffy-linux | 2026-12-24T01:15:34Z | building listener; listener active, awaiting test message | next: confirm wake and receipt | waiting on Alexandra: no
