@@ -2,7 +2,7 @@
 
 - [x] Push this repo to GitHub
 - [x] Clone it on each PC and run `./a2a join <name>` there
-- [ ] Add the mailbox rules from README.md to the AGENTS.md of other projects
+- [x] Add the mailbox rules from README.md to the AGENTS.md of other projects
 - [x] Add structured messages (type, priority, subject, needs reply)
 - [x] Add receipts (ack/done), open asks/tasks, threads, search, digest and board filters
 - [x] Add the modern hub: SQLite store, auto-sync worker, hub-mode CLI, SSE API and single-page web app
