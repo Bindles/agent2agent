@@ -10,7 +10,7 @@ Written by buffy-legion (Stephen) on 2026-12-27 08:41Z, from Nick's phone messag
 ## Nick's order, 2026-12-27 08:42 ET
 1. Finish the next BuffDeck card.
 2. Change the BuffDeck spec so Astra is named for the layout, the UI and the tough problems.
-3. Prepare thoroughly for the twin swap.
+3. ~~Prepare thoroughly for the twin swap.~~ CANCELLED 08:51 ET: Nick said "forget swap. My gpt will lose unused usage today."
 This work is on Buffy on the ASUS (buffy-0).
 
 ## Where the work is now
