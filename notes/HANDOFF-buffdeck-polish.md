@@ -44,3 +44,11 @@ This work is on Buffy on the ASUS (buffy-0).
 
 ## Still open for Nick
 - None yet. If the Astra chat finds a decision that is Nick's, it goes in the thread with Nick.
+
+## 09:09 ET update (replaces the old order)
+- Use GPT-6.2-Astra at medium reasoning ("6.2 medium") on the Plus account (gmail ending in 2@gmail.com) for layout, UI and tough problems.
+- One to two passes = one to two usage windows each.
+- BuffDeck first (beautiful, modern layout, all features, screen by screen), then Codefield the same.
+- Then change the spec so Astra is named for layout, UI and tough problems, shown as one seamless software factory with the ASUS side.
+- Forget the twin swap. Forget running the flock.
+- Sent as a2a 2026-12-27T0909Z-passes1.
