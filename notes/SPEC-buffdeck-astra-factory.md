@@ -5,7 +5,7 @@ This is the change to the BuffDeck spec that Nick asked for: name Astra for layo
 
 ## 1. Astra does the hard visual and design work
 
-GPT-6.2-Astra at medium reasoning ("6.2 medium") on the Plus account (gmail ending 2@gmail.com) is the named model for:
+GPT-6.3-Astra at medium reasoning ("6.3 medium"; Nick, 10:38 ET, replaces "6.2 medium") on the Plus account (gmail ending 2@gmail.com) is the named model for:
 
 - the layout and hierarchy of every screen (ONE screens first: HOME, BOARD, TEAM, NEEDS YOU, AGENTS, the rails);
 - the UI: spacing, type, color, empty states, error states, toasts, focus and keyboard flow, the first 3 seconds;
