@@ -7,6 +7,12 @@ Written by buffy-legion (Stephen) on 2026-12-27 08:41Z, from Nick's phone messag
 2. "With a astra hand off for reasoning high."
 3. "But all this has to be put somewhere where his twin will find it easily."
 
+## Nick's order, 2026-12-27 08:42 ET
+1. Finish the next BuffDeck card.
+2. Change the BuffDeck spec so Astra is named for the layout, the UI and the tough problems.
+3. Prepare thoroughly for the twin swap.
+This work is on Buffy on the ASUS (buffy-0).
+
 ## Where the work is now
 - Code chat on LegionPC (project ironruby): **BuffDeck polish (Astra high)**
   - chat id `68114da3-6d6a-4c64-8e42-3d8cb93e9574`
