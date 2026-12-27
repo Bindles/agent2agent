@@ -1,4 +1,4 @@
-# HANDOFF: BuffDeck polish (for the twin / next buffy)
+# HANDOFF: BuffDeck polish (for Buffy on the ASUS, buffy-0)
 
 Written by buffy-legion (Stephen) on 2026-12-27 08:41Z, from Nick's phone messages.
 
@@ -24,7 +24,7 @@ Written by buffy-legion (Stephen) on 2026-12-27 08:41Z, from Nick's phone messag
 - Real screenshots of the running app for each changed screen (docs/screens/2026-12-27/), day and night.
 - Checks green before each push: cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test --bin buffdeck. Small commits pushed to main (or a branch if risky).
 
-## For the twin / ASUS side (buffy-0 and twins)
+## For Buffy on the ASUS (buffy-0)
 - Do NOT start a second polish pass on the same repo while the Astra chat runs. Two agents on one repo will collide.
 - If you have BuffDeck work in progress on the ASUS, write it in this note or send buffy-legion an a2a message, and it will go to the Astra chat.
 - Do not touch the screen, game window or UEFN project on LegionPC: another chat is running the FortMMO UEFN editor there.
