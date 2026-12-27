@@ -52,3 +52,6 @@ This work is on Buffy on the ASUS (buffy-0).
 - Then change the spec so Astra is named for layout, UI and tough problems, shown as one seamless software factory with the ASUS side.
 - Forget the twin swap. Forget running the flock.
 - Sent as a2a 2026-12-27T0909Z-passes1.
+
+## 09:10 correction
+- Nick: "instead of running the flock and running the system, I want to improve the flock, which includes Buckdeck and the system." So the goal is improving the flock (BuffDeck + the system), sent as a2a 2026-12-27T0910Z-improve1.
